@@ -1,0 +1,142 @@
+[gd_scene format=3 uid="uid://dr1rpcylk2f7l"]
+
+[ext_resource type="Script" uid="uid://ccmxybdg04fwy" path="res://scripts/map_generator.gd" id="1_0wfyh"]
+[ext_resource type="Script" uid="uid://clt33kjebhq1s" path="res://scripts/map_camera_rig.gd" id="2_sugp2"]
+[ext_resource type="Script" uid="uid://b8b0ynnkpek4n" path="res://scripts/ui.gd" id="3_sugp2"]
+[ext_resource type="Script" uid="uid://cj8nicmxvf4h5" path="res://scripts/road_network.gd" id="4_tbgi4"]
+[ext_resource type="Script" uid="uid://cmi7tyt6jwd53" path="res://scripts/road_builder.gd" id="5_tefeu"]
+[ext_resource type="Script" uid="uid://doywn5o66ylm2" path="res://scripts/zone_builder.gd" id="6_o6xl0"]
+[ext_resource type="Script" uid="uid://bd2qiejnprp6b" path="res://scripts/zone_manager.gd" id="7_tipki"]
+[ext_resource type="Script" uid="uid://bw28qtk7qrnp2" path="res://scripts/building_manager.gd" id="8_tipki"]
+[ext_resource type="Script" uid="uid://n6vhj22pxufu" path="res://scripts/environment.gd" id="9_85g3d"]
+[ext_resource type="Script" uid="uid://bmt73htcnxesd" path="res://scripts/service_building_manager.gd" id="10_ya4ey"]
+[ext_resource type="Script" uid="uid://ddshput1714y1" path="res://scripts/service_builder.gd" id="11_eb6dy"]
+[ext_resource type="Script" uid="uid://c3bfrg2qpy5k2" path="res://scripts/economy_manager.gd" id="12_eb6dy"]
+[ext_resource type="Script" uid="uid://bvk1v7flywk8a" path="res://scripts/save_manager.gd" id="13_trceg"]
+[ext_resource type="Script" uid="uid://dr7rf73d6woo8" path="res://scripts/traffic_manager.gd" id="14_jkv2x"]
+[ext_resource type="Script" uid="uid://bc121umxbs37k" path="res://scripts/traffic_visualizer.gd" id="15_jbj1t"]
+
+[node name="main" type="Node3D" unique_id=1339246550]
+
+[node name="MapGenerator" type="Node3D" parent="." unique_id=1769055618]
+script = ExtResource("1_0wfyh")
+map_size = Vector2(480, 480)
+grass_light = Color(0.35264602, 0.4346898, 0.17440364, 1)
+grass_dark = Color(0.27183905, 0.36549723, 0.13444164, 1)
+
+[node name="MapCameraRig" type="Node3D" parent="." unique_id=1380830617]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 145.65887, 0)
+script = ExtResource("2_sugp2")
+map_size = Vector2(480, 480)
+zoom_min = 25.0
+pitch_deg = -90.0
+
+[node name="Camera3D" type="Camera3D" parent="MapCameraRig" unique_id=1623917349]
+
+[node name="UI" type="CanvasLayer" parent="." unique_id=296514421 node_paths=PackedStringArray("map_generator", "road_network", "road_builder", "zone_manager", "zone_builder", "building_manager", "service_manager", "service_builder", "economy_manager", "save_manager", "camera")]
+script = ExtResource("3_sugp2")
+map_generator = NodePath("../MapGenerator")
+road_network = NodePath("../RoadNetwork")
+road_builder = NodePath("../RoadBuilder")
+zone_manager = NodePath("../ZoneManager")
+zone_builder = NodePath("../ZoneBuilder")
+building_manager = NodePath("../BuildingManager")
+service_manager = NodePath("../ServiceBuildingManager")
+service_builder = NodePath("../ServiceBuilder")
+economy_manager = NodePath("../EconomyManager")
+save_manager = NodePath("../SaveManager")
+camera = NodePath("../MapCameraRig/Camera3D")
+
+[node name="RoadNetwork" type="Node3D" parent="." unique_id=117540237 node_paths=PackedStringArray("map_generator", "zone_manager", "service_manager")]
+script = ExtResource("4_tbgi4")
+map_generator = NodePath("../MapGenerator")
+zone_manager = NodePath("../ZoneManager")
+service_manager = NodePath("../ServiceBuildingManager")
+
+[node name="RoadBuilder" type="Node3D" parent="." unique_id=251378298 node_paths=PackedStringArray("road_network", "economy_manager", "camera")]
+script = ExtResource("5_tefeu")
+road_network = NodePath("../RoadNetwork")
+economy_manager = NodePath("../EconomyManager")
+camera = NodePath("../MapCameraRig/Camera3D")
+
+[node name="ZoneBuilder" type="Node3D" parent="." unique_id=1020562650 node_paths=PackedStringArray("zone_manager", "road_network", "building_manager", "service_manager", "economy_manager", "camera")]
+script = ExtResource("6_o6xl0")
+zone_manager = NodePath("../ZoneManager")
+road_network = NodePath("../RoadNetwork")
+building_manager = NodePath("../BuildingManager")
+service_manager = NodePath("../ServiceBuildingManager")
+economy_manager = NodePath("../EconomyManager")
+camera = NodePath("../MapCameraRig/Camera3D")
+metadata/_custom_type_script = "uid://doywn5o66ylm2"
+
+[node name="ZoneManager" type="Node3D" parent="." unique_id=694919819 node_paths=PackedStringArray("road_network", "map_generator")]
+script = ExtResource("7_tipki")
+road_network = NodePath("../RoadNetwork")
+map_generator = NodePath("../MapGenerator")
+metadata/_custom_type_script = "uid://bd2qiejnprp6b"
+
+[node name="BuildingManager" type="Node3D" parent="." unique_id=1585282814 node_paths=PackedStringArray("zone_manager", "map_generator", "economy_manager")]
+script = ExtResource("8_tipki")
+zone_manager = NodePath("../ZoneManager")
+map_generator = NodePath("../MapGenerator")
+economy_manager = NodePath("../EconomyManager")
+auto_grow_enabled = null
+grow_interval = null
+merge_probability = null
+metadata/_custom_type_script = "uid://bw28qtk7qrnp2"
+
+[node name="Environment" type="Node3D" parent="." unique_id=1289943747]
+script = ExtResource("9_85g3d")
+sun_color = Color(0.9999997, 0.8391594, 0.4852332, 1)
+sun_energy = 1.15
+
+[node name="ServiceBuildingManager" type="Node3D" parent="." unique_id=1610662937 node_paths=PackedStringArray("map_generator", "road_network", "zone_manager")]
+script = ExtResource("10_ya4ey")
+map_generator = NodePath("../MapGenerator")
+road_network = NodePath("../RoadNetwork")
+zone_manager = NodePath("../ZoneManager")
+metadata/_custom_type_script = "uid://bmt73htcnxesd"
+
+[node name="ServiceBuilder" type="Node3D" parent="." unique_id=1726949976 node_paths=PackedStringArray("service_manager", "economy_manager", "camera")]
+script = ExtResource("11_eb6dy")
+service_manager = NodePath("../ServiceBuildingManager")
+economy_manager = NodePath("../EconomyManager")
+camera = NodePath("../MapCameraRig/Camera3D")
+metadata/_custom_type_script = "uid://ddshput1714y1"
+
+[node name="EconomyManager" type="Node3D" parent="." unique_id=727837250 node_paths=PackedStringArray("road_network", "zone_manager", "building_manager", "service_manager", "traffic_manager", "traffic_visualizer")]
+script = ExtResource("12_eb6dy")
+road_network = NodePath("../RoadNetwork")
+zone_manager = NodePath("../ZoneManager")
+building_manager = NodePath("../BuildingManager")
+service_manager = NodePath("../ServiceBuildingManager")
+traffic_manager = NodePath("../TrafficManager")
+traffic_visualizer = NodePath("../TrafficVisualizer")
+
+[node name="SaveManager" type="Node" parent="." unique_id=965933874 node_paths=PackedStringArray("map_generator", "road_network", "zone_manager", "building_manager", "service_manager", "economy_manager", "camera")]
+script = ExtResource("13_trceg")
+map_generator = NodePath("../MapGenerator")
+road_network = NodePath("../RoadNetwork")
+zone_manager = NodePath("../ZoneManager")
+building_manager = NodePath("../BuildingManager")
+service_manager = NodePath("../ServiceBuildingManager")
+economy_manager = NodePath("../EconomyManager")
+camera = NodePath("../MapCameraRig/Camera3D")
+
+[node name="TrafficManager" type="Node" parent="." unique_id=1967814768 node_paths=PackedStringArray("road_network", "zone_manager", "building_manager", "service_manager", "economy_manager")]
+script = ExtResource("14_jkv2x")
+road_network = NodePath("../RoadNetwork")
+zone_manager = NodePath("../ZoneManager")
+building_manager = NodePath("../BuildingManager")
+service_manager = NodePath("../ServiceBuildingManager")
+economy_manager = NodePath("../EconomyManager")
+metadata/_custom_type_script = "uid://dr7rf73d6woo8"
+
+[node name="TrafficVisualizer" type="Node3D" parent="." unique_id=280934288 node_paths=PackedStringArray("road_network", "zone_manager", "service_manager", "economy_manager", "traffic_manager")]
+script = ExtResource("15_jbj1t")
+road_network = NodePath("../RoadNetwork")
+zone_manager = NodePath("../ZoneManager")
+service_manager = NodePath("../ServiceBuildingManager")
+economy_manager = NodePath("../EconomyManager")
+traffic_manager = NodePath("../TrafficManager")
+metadata/_custom_type_script = "uid://bc121umxbs37k"
