@@ -42,6 +42,7 @@ const ORD_SMALL_BIZ_GRANT := &"small_biz_grant"
 const ORD_HEAVY_IND_SUBSIDY := &"heavy_ind_subsidy"
 const ORD_FREE_TRANSIT := &"free_transit"
 const ORD_CLEAN_AIR := &"clean_air"
+const CLEAN_AIR_POLLUTION_MULT: float = 0.75
 
 const ORDINANCE_DEFS := [
 	{
@@ -91,6 +92,14 @@ const ORDINANCE_DEFS := [
 		"accent": Color(0.051, 0.580, 0.533), # #0D9488
 		"upside": "50% base Bus Stop relief & +8% Res/Com demand",
 		"downside": "+65% Transit department upkeep",
+	},
+	{
+		"id": ORD_CLEAN_AIR,
+		"label": "Clean Air Mandate",
+		"icon": "recycling",
+		"accent": Color(0.086, 0.639, 0.290), # #16A34A
+		"upside": "-25% Factory pollution radius & unlocks Grade 3 Clean-Tech policy",
+		"downside": "-$30/mo base + -$10/mo per Factory",
 	},
 ]
 
@@ -975,6 +984,8 @@ func get_ordinance_monthly_impact(ord_id: StringName) -> int:
 				if s.spec != null and get_department_for_category(s.spec.category) == DEPT_TRANSIT:
 					trn_base += float(s.upkeep) * upkeep_mult * trn_fund
 			return -int(round(trn_base * 0.65))
+		ORD_CLEAN_AIR:
+			return -(30 + (ind_small + ind_large) * 10)
 	return 0
 
 
@@ -2011,6 +2022,8 @@ func _sample_pollution_at(pt: Vector2) -> float:
 
 	if building_manager:
 		var edu_poll_mult := get_education_pollution_multiplier()
+		var heavy_sub_active := is_ordinance_active(ORD_HEAVY_IND_SUBSIDY)
+		var clean_air_active := is_ordinance_active(ORD_CLEAN_AIR)
 		for b: BuildingManager.BuildingInstance in building_manager.buildings.values():
 			if b.is_abandoned:
 				continue
@@ -2018,8 +2031,10 @@ func _sample_pollution_at(pt: Vector2) -> float:
 				var grade_poll_mult := 0.55 if b.tier_level >= 3 else (0.75 if b.tier_level == 2 else 1.0)
 				var strength := 34.0 if b.merge_count >= 2 else 18.0
 				var rad := (45.0 if b.merge_count >= 2 else 32.0) * edu_poll_mult * grade_poll_mult
-				if is_ordinance_active(ORD_HEAVY_IND_SUBSIDY):
+				if heavy_sub_active:
 					rad *= 1.25
+				if clean_air_active:
+					rad *= CLEAN_AIR_POLLUTION_MULT
 				var d := pt.distance_to(b.center)
 				if d < rad:
 					total += strength * (1.0 - d / rad)

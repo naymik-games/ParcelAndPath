@@ -648,6 +648,7 @@ func _build_pollution_heatmap() -> void:
 	var park_sinks: Array[Dictionary] = []
 	var edu_poll_mult := economy_manager.get_education_pollution_multiplier() if economy_manager != null else 1.0
 	var heavy_sub_active := economy_manager != null and economy_manager.is_ordinance_active(EconomyManager.ORD_HEAVY_IND_SUBSIDY)
+	var clean_air_active := economy_manager != null and economy_manager.is_ordinance_active(EconomyManager.ORD_CLEAN_AIR)
 
 	var all_buildings := _get_all_buildings()
 	if not all_buildings.is_empty():
@@ -662,6 +663,8 @@ func _build_pollution_heatmap() -> void:
 				var rad := (45.0 if merged else 32.0) * edu_poll_mult * grade_poll_mult
 				if heavy_sub_active:
 					rad *= 1.25
+				if clean_air_active:
+					rad *= EconomyManager.CLEAN_AIR_POLLUTION_MULT
 				industrial_sources.append({
 					"pos": b.center,
 					"radius": rad,
@@ -685,9 +688,10 @@ func _build_pollution_heatmap() -> void:
 			var z_type := int(parcel.zone_type)
 			var area := float(parcel.area_sq_m)
 			if z_type == ZoneManager.ZoneType.INDUSTRIAL and int(parcel.building_id) != -1:
+				var ord_poll_mult := (1.25 if heavy_sub_active else 1.0) * (EconomyManager.CLEAN_AIR_POLLUTION_MULT if clean_air_active else 1.0)
 				industrial_sources.append({
 					"pos": center,
-					"radius": 32.0 * edu_poll_mult * (1.25 if heavy_sub_active else 1.0),
+					"radius": 32.0 * edu_poll_mult * ord_poll_mult,
 					"strength": 18.0,
 				})
 			elif z_type == ZoneManager.ZoneType.PARK:

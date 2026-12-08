@@ -18,6 +18,10 @@ var _services_bar: PanelContainer
 var _active_pill: PanelContainer
 var _active_pill_icon: TextureRect
 var _active_pill_label: Label
+var _road_style_box: HBoxContainer
+var _road_straight_btn: Button
+var _road_curve_btn: Button
+var _road_style_group: ButtonGroup
 var _active_category: String = "" # "road", "zone", "service", "bulldoze"
 
 var _tool_group: ButtonGroup
@@ -304,6 +308,45 @@ func _build_toolbars() -> void:
 	_active_pill_label.add_theme_color_override("font_color", UITheme.PALETTE["text_primary"])
 	pill_hbox.add_child(_active_pill_label)
 
+	_road_style_box = HBoxContainer.new()
+	_road_style_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	_road_style_box.add_theme_constant_override("separation", 4)
+	_road_style_box.visible = false
+	pill_hbox.add_child(_road_style_box)
+
+	_road_style_box.add_child(UITheme.make_v_divider())
+
+	_road_style_group = ButtonGroup.new()
+	_road_style_group.allow_unpress = false
+
+	_road_straight_btn = Button.new()
+	_road_straight_btn.text = "Straight"
+	_road_straight_btn.tooltip_text = "Straight Multi-Point Road (C)"
+	_road_straight_btn.toggle_mode = true
+	_road_straight_btn.button_group = _road_style_group
+	_road_straight_btn.custom_minimum_size = Vector2(64, 32)
+	UITheme.apply_stone_button_style(_road_straight_btn, true, 6)
+	_road_straight_btn.add_theme_font_size_override("font_size", 12)
+	_road_straight_btn.pressed.connect(func() -> void:
+		if road_builder:
+			road_builder.set_path_style(RoadBuilder.PathStyle.STRAIGHT)
+	)
+	_road_style_box.add_child(_road_straight_btn)
+
+	_road_curve_btn = Button.new()
+	_road_curve_btn.text = "Curve"
+	_road_curve_btn.tooltip_text = "Curved Road — Start, Bend, End (C)"
+	_road_curve_btn.toggle_mode = true
+	_road_curve_btn.button_group = _road_style_group
+	_road_curve_btn.custom_minimum_size = Vector2(56, 32)
+	UITheme.apply_stone_button_style(_road_curve_btn, true, 6)
+	_road_curve_btn.add_theme_font_size_override("font_size", 12)
+	_road_curve_btn.pressed.connect(func() -> void:
+		if road_builder:
+			road_builder.set_path_style(RoadBuilder.PathStyle.CURVE)
+	)
+	_road_style_box.add_child(_road_curve_btn)
+
 	var switch_btn := Button.new()
 	switch_btn.text = "Menu"
 	switch_btn.tooltip_text = "Reopen Build Menu"
@@ -341,9 +384,21 @@ func _enter_condensed_mode(category: String, label_text: String, icon_key: Strin
 		_active_pill_icon.modulate = accent if accent != Color.TRANSPARENT else Color.WHITE
 	if _active_pill_label:
 		_active_pill_label.text = label_text
+	if _road_style_box:
+		var show_style := category == "road" and road_builder != null and road_builder.is_road_build_mode()
+		_road_style_box.visible = show_style
+		if show_style:
+			sync_road_path_style(road_builder.path_style)
 	if _active_pill:
 		_active_pill.visible = true
 	tool_activated.emit()
+
+
+func sync_road_path_style(style: RoadBuilder.PathStyle) -> void:
+	if _road_straight_btn:
+		_road_straight_btn.set_pressed_no_signal(style == RoadBuilder.PathStyle.STRAIGHT)
+	if _road_curve_btn:
+		_road_curve_btn.set_pressed_no_signal(style == RoadBuilder.PathStyle.CURVE)
 
 
 func _exit_condensed_mode(reopen_category_submenu: bool) -> void:

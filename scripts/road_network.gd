@@ -94,6 +94,41 @@ func get_segment_sidewalk_width(seg: RoadSegment) -> float:
 	return get_sidewalk_width_for_tier(seg.tier)
 
 
+func is_smooth_continuation_node(
+	node_id: int,
+	seg: RoadSegment,
+	max_bend_deg: float = 45.0,
+	require_same_tier: bool = false
+) -> bool:
+	if seg == null or not nodes.has(node_id):
+		return false
+	var node: RoadNode = nodes[node_id]
+	if node.connected_segments.size() != 2:
+		return false
+
+	var other_seg_id: int = node.connected_segments[0] if node.connected_segments[1] == seg.id else node.connected_segments[1]
+	if other_seg_id == seg.id or not segments.has(other_seg_id):
+		return false
+
+	var other_seg: RoadSegment = segments[other_seg_id]
+	if require_same_tier and other_seg.tier != seg.tier:
+		return false
+
+	var seg_other_id := seg.node_b if seg.node_a == node_id else seg.node_a
+	var adj_other_id := other_seg.node_b if other_seg.node_a == node_id else other_seg.node_a
+	if not nodes.has(seg_other_id) or not nodes.has(adj_other_id):
+		return false
+
+	var v1: Vector2 = nodes[seg_other_id].pos - node.pos
+	var v2: Vector2 = nodes[adj_other_id].pos - node.pos
+	if v1.length() < 0.05 or v2.length() < 0.05:
+		return false
+
+	# Straight continuation means v1 and -v2 point in the same direction (0 deg bend)
+	var bend_rad := absf(v1.normalized().angle_to(-v2.normalized()))
+	return bend_rad <= deg_to_rad(max_bend_deg)
+
+
 func find_nearest_node(p: Vector2, max_dist: float) -> RoadNode:
 	var best: RoadNode = null
 	var best_d := max_dist
@@ -185,10 +220,34 @@ func validate_road(p_start: Vector2, p_end: Vector2, tier: RoadTier = RoadTier.T
 
 
 func commit_road(p_start: Vector2, p_end: Vector2, tier: RoadTier = RoadTier.TWO_LANE) -> bool:
+	return commit_road_path(PackedVector2Array([p_start, p_end]), tier)
+
+
+func commit_road_path(points: PackedVector2Array, tier: RoadTier = RoadTier.TWO_LANE) -> bool:
+	if points.size() < 2:
+		return false
+
+	var existing_seg_ids := segments.keys()
+	var any_committed := false
+	for i: int in range(points.size() - 1):
+		if _commit_leg_internal(points[i], points[i + 1], tier):
+			any_committed = true
+
+	if not any_committed:
+		return false
+
+	_islands_dirty = true
+	rebuild_mesh()
+	for seg_id: int in segments.keys():
+		if not existing_seg_ids.has(seg_id):
+			road_added.emit(seg_id)
+	return true
+
+
+func _commit_leg_internal(p_start: Vector2, p_end: Vector2, tier: RoadTier) -> bool:
 	var check := validate_road(p_start, p_end, tier)
 	if not check["valid"]:
 		return false
-	var existing_seg_ids := segments.keys()
 	var start_node := _resolve_or_split_point(p_start)
 	var end_node := _resolve_or_split_point(p_end)
 	if start_node.id == end_node.id:
@@ -238,22 +297,20 @@ func commit_road(p_start: Vector2, p_end: Vector2, tier: RoadTier = RoadTier.TWO
 
 	var rw := get_road_width_for_tier(tier)
 	var sw := get_sidewalk_width_for_tier(tier)
+	var created_any := false
 
-	for i in range(chain_nodes.size() - 1):
+	for i: int in range(chain_nodes.size() - 1):
 		var na := chain_nodes[i]
 		var nb := chain_nodes[i + 1]
 		if na.id != nb.id and not _are_nodes_connected(na.id, nb.id):
 			_create_segment(na.id, nb.id, rw, tier)
+			created_any = true
 			if map_generator:
 				map_generator.remove_trees_near_segment(na.pos, nb.pos, sw * 0.5 + 1.1)
 			if zone_manager:
 				zone_manager.remove_parcels_overlapping_segment(na.pos, nb.pos, sw * 0.5 + 0.2)
-	rebuild_mesh()
-	for seg_id: int in segments.keys():
-		if not existing_seg_ids.has(seg_id):
-			road_added.emit(seg_id)
-	_islands_dirty = true
-	return true
+
+	return created_any
 
 
 func validate_upgrade(seg_id: int) -> Dictionary:
@@ -560,12 +617,21 @@ func _add_land_road_span(st: SurfaceTool, a: Vector2, b: Vector2, seg: RoadSegme
 	var dir := (b - a).normalized()
 	var right := Vector2(-dir.y, dir.x)
 
+	var smooth_a := false
+	var smooth_b := false
+	if seg != null and nodes.has(seg.node_a) and nodes.has(seg.node_b):
+		var na_pos: Vector2 = nodes[seg.node_a].pos
+		var nb_pos: Vector2 = nodes[seg.node_b].pos
+		smooth_a = a.distance_to(na_pos) < 0.05 and is_smooth_continuation_node(seg.node_a, seg, 45.0, true)
+		smooth_b = b.distance_to(nb_pos) < 0.05 and is_smooth_continuation_node(seg.node_b, seg, 45.0, true)
+
 	if is_avenue:
-		# Double yellow centerline
-		var margin := minf(0.8, total_len * 0.12)
-		if total_len > margin * 2.0 + 0.4:
-			var ca := a + dir * margin
-			var cb := b - dir * margin
+		# Double yellow centerline (continuous across smooth degree-2 curve joints)
+		var margin_a := 0.0 if smooth_a else minf(0.8, total_len * 0.12)
+		var margin_b := 0.0 if smooth_b else minf(0.8, total_len * 0.12)
+		if total_len > margin_a + margin_b + 0.4:
+			var ca := a + dir * margin_a
+			var cb := b - dir * margin_b
 			for side: float in [-1.0, 1.0]:
 				var off := right * (0.24 * side)
 				_add_strip_quad(st, ca + off, cb + off, 0.16, 0.036, 0.036, avenue_center_line_color)
@@ -574,8 +640,10 @@ func _add_land_road_span(st: SurfaceTool, a: Vector2, b: Vector2, seg: RoadSegme
 		var lane_div_offset := rw * 0.25
 		var dash_len := 1.6
 		var gap_len := 1.6
-		var cursor := 1.0
-		while cursor + dash_len < total_len - 1.0:
+		var start_pad := 0.35 if smooth_a else 1.0
+		var end_pad := 0.35 if smooth_b else 1.0
+		var cursor := start_pad
+		while cursor + dash_len < total_len - end_pad:
 			var d0 := a + dir * cursor
 			var d1 := a + dir * (cursor + dash_len)
 			for side: float in [-1.0, 1.0]:
@@ -586,8 +654,10 @@ func _add_land_road_span(st: SurfaceTool, a: Vector2, b: Vector2, seg: RoadSegme
 		# Dashed center line
 		var dash_len := 1.6
 		var gap_len := 1.6
-		var cursor := 1.0
-		while cursor + dash_len < total_len - 1.0:
+		var start_pad := 0.35 if smooth_a else 1.0
+		var end_pad := 0.35 if smooth_b else 1.0
+		var cursor := start_pad
+		while cursor + dash_len < total_len - end_pad:
 			var d0 := a + dir * cursor
 			var d1 := a + dir * (cursor + dash_len)
 			_add_strip_quad(st, d0, d1, 0.22, 0.036, 0.036, line_color)

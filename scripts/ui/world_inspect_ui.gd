@@ -4,6 +4,7 @@ extends Control
 signal road_upgrade_requested(segment_id: int)
 signal build_confirmed()
 signal build_cancelled()
+signal build_undo()
 
 var camera: Camera3D
 var camera_rig: MapCameraRig
@@ -29,6 +30,7 @@ var _showing_service_preview: bool = false
 var _confirm_box: PanelContainer
 var _confirm_cost_row: HBoxContainer
 var _confirm_cost_label: Label
+var _confirm_undo_btn: Button
 var _confirm_world_pos := Vector3.ZERO
 var _inspected_service_id: int = -1
 
@@ -77,10 +79,12 @@ func hide_inspect(only_if_service_preview: bool = false) -> void:
 		_inspect_panel.visible = false
 
 
-func set_confirmation(active: bool, end_world_pos: Vector3, cost: int = 0) -> void:
+func set_confirmation(active: bool, end_world_pos: Vector3, cost: int = 0, can_undo: bool = false) -> void:
 	_confirm_world_pos = end_world_pos
 	if _confirm_box:
 		_confirm_box.visible = active
+	if _confirm_undo_btn:
+		_confirm_undo_btn.visible = active and can_undo
 	var is_sb := economy_manager != null and economy_manager.is_sandbox()
 	if _confirm_cost_row:
 		_confirm_cost_row.visible = cost > 0 or is_sb
@@ -319,7 +323,7 @@ func _update_confirm_position() -> void:
 		# Penalty 3: Overlap with top HUD, right utility dock, or bottom-left tool pill
 		if rect.position.y < safe_min.y:
 			penalty += (safe_min.y - rect.position.y) * 12.0
-		if rect.end.x > safe_max.x and rect.end.y > vp_size.y - 340.0:
+		if rect.end.x > safe_max.x and rect.end.y > vp_size.y - 460.0:
 			penalty += (rect.end.x - safe_max.x) * 12.0
 		if rect.position.x < 310.0 and rect.end.y > safe_max.y:
 			penalty += (rect.end.y - safe_max.y) * 14.0
@@ -512,6 +516,15 @@ func _build_confirm_popover() -> void:
 	UITheme.apply_stone_button_style(cancel_btn, false, 6)
 	cancel_btn.pressed.connect(func() -> void: build_cancelled.emit())
 	action_row.add_child(cancel_btn)
+
+	_confirm_undo_btn = Button.new()
+	_confirm_undo_btn.text = "↶"
+	_confirm_undo_btn.tooltip_text = "Undo Last Point"
+	_confirm_undo_btn.custom_minimum_size = Vector2(36, 34)
+	_confirm_undo_btn.visible = false
+	UITheme.apply_stone_button_style(_confirm_undo_btn, false, 6)
+	_confirm_undo_btn.pressed.connect(func() -> void: build_undo.emit())
+	action_row.add_child(_confirm_undo_btn)
 
 	var ok_btn := Button.new()
 	ok_btn.text = "✓ Build"

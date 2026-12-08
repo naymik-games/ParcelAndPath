@@ -179,6 +179,7 @@ func _connect_signals() -> void:
 	_world_inspect.road_upgrade_requested.connect(_build_toolbar.open_road_upgrade_for_segment)
 	_world_inspect.build_confirmed.connect(_on_confirm_build_pressed)
 	_world_inspect.build_cancelled.connect(_on_cancel_build_pressed)
+	_world_inspect.build_undo.connect(_on_undo_build_pressed)
 
 	# Right Utility Toolbar Signals
 	_right_toolbar.overlays_toggled.connect(_overlay_hud.set_selector_visible)
@@ -195,7 +196,13 @@ func _connect_signals() -> void:
 
 	# Simulation & Builder Signals
 	if road_builder:
-		road_builder.confirmation_changed.connect(_world_inspect.set_confirmation)
+		road_builder.confirmation_changed.connect(func(active: bool, world_pos: Vector3, cost: int) -> void:
+			_world_inspect.set_confirmation(active, world_pos, cost, road_builder.can_undo_point())
+		)
+		road_builder.path_style_changed.connect(_build_toolbar.sync_road_path_style)
+		road_builder.status_changed.connect(func(msg: String) -> void:
+			_world_inspect.show_notice(msg)
+		)
 	if road_network:
 		road_network.road_added.connect(func(_id: int) -> void: _overlay_hud.refresh())
 		road_network.road_removed.connect(func(_id: int) -> void: _overlay_hud.refresh())
@@ -438,13 +445,18 @@ func _load_slot(slot_id: String) -> void:
 
 
 func _on_confirm_build_pressed() -> void:
-	if road_builder and road_builder.state == RoadBuilder.State.CONFIRMING:
+	if road_builder and road_builder.can_confirm_build():
 		road_builder.confirm_build()
 	elif zone_builder and zone_builder.is_confirming_zone():
 		zone_builder.confirm_zone_placement()
 	elif service_builder:
 		service_builder.confirm_placement()
 	_overlay_hud.refresh()
+
+
+func _on_undo_build_pressed() -> void:
+	if road_builder and road_builder.can_undo_point():
+		road_builder.undo_last_point()
 
 
 func _on_cancel_build_pressed() -> void:

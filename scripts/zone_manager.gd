@@ -148,8 +148,6 @@ func prepare_subdivided_zone(
 	if working_pieces.is_empty():
 		return { "valid": false, "reason": "Blocked by existing roads or buildings" }
 
-	var frontage_offset := road_network.sidewalk_width * 0.5 + 0.12
-	var junction_margin := road_network.sidewalk_width * 0.5 + 0.35
 	var generated_lots: Array[Dictionary] = []
 
 	var seg_ids := road_network.segments.keys()
@@ -164,13 +162,19 @@ func prepare_subdivided_zone(
 		var b: Vector2 = road_network.nodes[seg.node_b].pos
 		var seg_vec := b - a
 		var seg_len := seg_vec.length()
-		if seg_len <= junction_margin * 2.0 + 3.0:
+
+		var seg_sw := road_network.get_segment_sidewalk_width(seg)
+		var frontage_offset := seg_sw * 0.5 + 0.12
+		var base_junction_margin := seg_sw * 0.5 + 0.35
+		var start_margin := 0.35 if road_network.is_smooth_continuation_node(seg.node_a, seg, 45.0, false) else base_junction_margin
+		var end_margin := 0.35 if road_network.is_smooth_continuation_node(seg.node_b, seg, 45.0, false) else base_junction_margin
+		if seg_len <= start_margin + end_margin + 3.0:
 			continue
 
 		var dir := seg_vec / seg_len
 		var right_normal := Vector2(-dir.y, dir.x)
-		var u_start_limit := junction_margin
-		var u_end_limit := seg_len - junction_margin
+		var u_start_limit := start_margin
+		var u_end_limit := seg_len - end_margin
 
 		for side: float in [1.0, -1.0]:
 			if working_pieces.is_empty():
@@ -575,12 +579,12 @@ func _clip_against_obstacles(
 				return []
 
 	if road_network:
-		var half_w := road_network.sidewalk_width * 0.5 + 0.10
 		for seg: RoadNetwork.RoadSegment in road_network.segments.values():
 			var a: Vector2 = road_network.nodes[seg.node_a].pos
 			var b: Vector2 = road_network.nodes[seg.node_b].pos
 			if a.distance_to(b) < 0.2:
 				continue
+			var half_w := road_network.get_segment_sidewalk_width(seg) * 0.5 + 0.10
 			var dir := (b - a).normalized()
 			var right := Vector2(-dir.y, dir.x)
 			var road_poly := PackedVector2Array([
