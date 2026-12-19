@@ -51,9 +51,31 @@ static func _register_defaults() -> void:
 		ServiceBuildingGenerator.ServiceType.WATER_TOWER,
 		Color(0.32, 0.72, 0.95),
 		Vector2(10.0, 10.0),
-		400, 25, 4,
-		BuildingSpec.ServiceDomain.WATER, 250, 75.0,
+		350, 18, 4,
+		BuildingSpec.ServiceDomain.WATER, 400, 75.0,
 		0.0, 0.0, 0.0
+	))
+
+	register_spec(_make(
+		&"water_treatment_plant", "Water Treatment Plant", "Water Plant",
+		BuildingSpec.Category.UTILITIES,
+		ServiceBuildingGenerator.ServiceType.WATER_TREATMENT_PLANT,
+		Color(0.14, 0.58, 0.86),
+		Vector2(24.0, 18.0),
+		1800, 85, 24,
+		BuildingSpec.ServiceDomain.WATER, 2400, 0.0,
+		0.0, 0.0, -3.0
+	))
+
+	register_spec(_make(
+		&"wind_turbine", "Wind Turbine", "Wind",
+		BuildingSpec.Category.UTILITIES,
+		ServiceBuildingGenerator.ServiceType.WIND_TURBINE,
+		Color(0.22, 0.78, 0.72),
+		Vector2(10.0, 10.0),
+		450, 22, 2,
+		BuildingSpec.ServiceDomain.POWER, 260, 0.0,
+		0.0, 0.0, 2.0
 	))
 
 	register_spec(_make(
@@ -62,9 +84,9 @@ static func _register_defaults() -> void:
 		ServiceBuildingGenerator.ServiceType.POWER_PLANT,
 		Color(0.95, 0.78, 0.25),
 		Vector2(26.0, 22.0),
-		1800, 120, 45,
-		BuildingSpec.ServiceDomain.POWER, 1000, 140.0,
-		35.0, 65.0, -18.0
+		1200, 65, 16,
+		BuildingSpec.ServiceDomain.POWER, 1000, 0.0,
+		24.0, 48.0, -14.0
 	))
 
 	register_spec(_make(
@@ -73,7 +95,7 @@ static func _register_defaults() -> void:
 		ServiceBuildingGenerator.ServiceType.RECYCLING_PLANT,
 		Color(0.28, 0.78, 0.56),
 		Vector2(20.0, 16.0),
-		1100, 75, 28,
+		950, 50, 20,
 		BuildingSpec.ServiceDomain.SANITATION, 700, 110.0,
 		-18.0, 55.0, 4.0
 	))
@@ -84,9 +106,30 @@ static func _register_defaults() -> void:
 		ServiceBuildingGenerator.ServiceType.HOSPITAL,
 		Color(0.95, 0.32, 0.32),
 		Vector2(24.0, 18.0),
-		1500, 110, 60,
-		BuildingSpec.ServiceDomain.HEALTH, 600, 110.0,
-		2.0, 15.0, 12.0
+		1250, 75, 45,
+		BuildingSpec.ServiceDomain.HEALTH, 850, 110.0,
+		2.0, 15.0, 12.0,
+		false,
+		[
+			{
+				"level": 2,
+				"display_name": "Medical Center",
+				"upgrade_cost": 1550,
+				"capacity": 1800,
+				"upkeep": 130,
+				"jobs_provided": 75,
+				"land_value_delta": 15.0,
+			},
+			{
+				"level": 3,
+				"display_name": "Metro General",
+				"upgrade_cost": 2400,
+				"capacity": 3100,
+				"upkeep": 200,
+				"jobs_provided": 115,
+				"land_value_delta": 18.0,
+			},
+		]
 	))
 
 	register_spec(_make(
@@ -95,9 +138,30 @@ static func _register_defaults() -> void:
 		ServiceBuildingGenerator.ServiceType.POLICE_STATION,
 		Color(0.30, 0.52, 0.92),
 		Vector2(16.0, 14.0),
-		750, 55, 22,
-		BuildingSpec.ServiceDomain.POLICE, 350, 85.0,
-		0.0, 0.0, 6.0
+		650, 38, 18,
+		BuildingSpec.ServiceDomain.POLICE, 550, 85.0,
+		0.0, 0.0, 6.0,
+		false,
+		[
+			{
+				"level": 2,
+				"display_name": "Police Precinct",
+				"upgrade_cost": 800,
+				"capacity": 1150,
+				"upkeep": 70,
+				"jobs_provided": 32,
+				"land_value_delta": 8.0,
+			},
+			{
+				"level": 3,
+				"display_name": "Police Headquarters",
+				"upgrade_cost": 1350,
+				"capacity": 2000,
+				"upkeep": 110,
+				"jobs_provided": 50,
+				"land_value_delta": 10.0,
+			},
+		]
 	))
 
 	register_spec(_make(
@@ -106,9 +170,30 @@ static func _register_defaults() -> void:
 		ServiceBuildingGenerator.ServiceType.FIRE_STATION,
 		Color(0.92, 0.38, 0.22),
 		Vector2(16.0, 14.0),
-		750, 55, 20,
-		BuildingSpec.ServiceDomain.FIRE, 350, 85.0,
-		0.0, 0.0, 5.0
+		650, 38, 16,
+		BuildingSpec.ServiceDomain.FIRE, 550, 85.0,
+		0.0, 0.0, 5.0,
+		false,
+		[
+			{
+				"level": 2,
+				"display_name": "Firehouse Annex",
+				"upgrade_cost": 800,
+				"capacity": 1150,
+				"upkeep": 70,
+				"jobs_provided": 30,
+				"land_value_delta": 7.0,
+			},
+			{
+				"level": 3,
+				"display_name": "Fire Headquarters",
+				"upgrade_cost": 1350,
+				"capacity": 2000,
+				"upkeep": 110,
+				"jobs_provided": 46,
+				"land_value_delta": 9.0,
+			},
+		]
 	))
 
 	register_spec(_make(
@@ -117,9 +202,30 @@ static func _register_defaults() -> void:
 		ServiceBuildingGenerator.ServiceType.SCHOOL,
 		Color(0.45, 0.82, 0.48),
 		Vector2(22.0, 18.0),
-		950, 70, 30,
-		BuildingSpec.ServiceDomain.EDUCATION, 450, 90.0,
-		0.0, 0.0, 10.0
+		850, 48, 24,
+		BuildingSpec.ServiceDomain.EDUCATION, 650, 90.0,
+		0.0, 0.0, 10.0,
+		false,
+		[
+			{
+				"level": 2,
+				"display_name": "High School",
+				"upgrade_cost": 1050,
+				"capacity": 1350,
+				"upkeep": 85,
+				"jobs_provided": 42,
+				"land_value_delta": 12.0,
+			},
+			{
+				"level": 3,
+				"display_name": "City Academy",
+				"upgrade_cost": 1800,
+				"capacity": 2300,
+				"upkeep": 135,
+				"jobs_provided": 66,
+				"land_value_delta": 15.0,
+			},
+		]
 	))
 
 	register_spec(_make(
@@ -128,7 +234,7 @@ static func _register_defaults() -> void:
 		ServiceBuildingGenerator.ServiceType.LIBRARY,
 		Color(0.62, 0.52, 0.88),
 		Vector2(16.0, 14.0),
-		700, 45, 14,
+		600, 32, 12,
 		BuildingSpec.ServiceDomain.EDUCATION, 350, 85.0,
 		0.0, 0.0, 12.0
 	))
@@ -150,7 +256,7 @@ static func _register_defaults() -> void:
 		ServiceBuildingGenerator.ServiceType.BUS_DEPOT,
 		Color(0.88, 0.56, 0.18),
 		Vector2(20.0, 16.0),
-		950, 65, 24,
+		800, 45, 18,
 		BuildingSpec.ServiceDomain.TRANSIT, 800, 125.0,
 		6.0, 25.0, -2.0
 	))
@@ -196,7 +302,8 @@ static func _make(
 	p_poll: float,
 	p_poll_rad: float,
 	p_lv_delta: float,
-	p_requires_coast: bool = false
+	p_requires_coast: bool = false,
+	p_upgrade_tiers: Array[Dictionary] = []
 ) -> BuildingSpec:
 	var s := BuildingSpec.new()
 	s.id = p_id
@@ -216,4 +323,5 @@ static func _make(
 	s.pollution_radius = p_poll_rad
 	s.land_value_delta = p_lv_delta
 	s.requires_coast = p_requires_coast
+	s.upgrade_tiers = p_upgrade_tiers
 	return s

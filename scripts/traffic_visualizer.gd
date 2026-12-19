@@ -337,17 +337,44 @@ func _compute_target_counts() -> Dictionary:
 
 	var total_vol := 0.0
 	var active_segs := 0
-	for v: float in traffic_manager.segment_volume.values():
+	var peak_cong := 0.0
+	for seg_id_key: Variant in traffic_manager.segment_volume.keys():
+		var sid := int(seg_id_key)
+		var v := float(traffic_manager.segment_volume[sid])
 		if v > 0.01:
 			total_vol += v
 			active_segs += 1
+			peak_cong = maxf(peak_cong, traffic_manager.get_segment_congestion(sid))
 
-	var base_cars := clampi(seg_count, 2, 12)
-	var target_cars := base_cars
-	var target_trucks := 1 if not _freight_segments.is_empty() else 0
-	if active_segs > 0:
-		target_cars = clampi(int(round(total_vol * 0.24)), base_cars, MAX_CARS)
-		target_trucks = clampi(int(round(total_vol * 0.065)), target_trucks, MAX_TRUCKS)
+	# Sum total effective lane-length so short village roads never pack wall-to-wall
+	var total_lane_len := 0.0
+	for seg: RoadNetwork.RoadSegment in road_network.segments.values():
+		if not road_network.nodes.has(seg.node_a) or not road_network.nodes.has(seg.node_b):
+			continue
+		var a: Vector2 = road_network.nodes[seg.node_a].pos
+		var b: Vector2 = road_network.nodes[seg.node_b].pos
+		total_lane_len += a.distance_to(b) * (2.0 if _is_four_lane(seg) else 1.0)
+
+	var pop := economy_manager.population if economy_manager != null else 0
+	var goods := economy_manager.industrial_goods if economy_manager != null else 0
+
+	var target_cars := 0
+	if active_segs > 0 or pop > 0:
+		var pop_t := pow(clampf(float(pop) / 4500.0, 0.0, 1.0), 0.68)
+		var pop_cars := clampi(int(round(lerpf(3.0, float(MAX_CARS), pop_t))), 2, MAX_CARS)
+		var vol_cars := clampi(int(round(total_vol * 0.16)), 2, MAX_CARS) if active_segs > 0 else pop_cars
+		var meters_per_car := 11.5 if peak_cong > 0.85 else 18.0
+		var road_cap_cars := clampi(int(round(total_lane_len / meters_per_car)), 2, MAX_CARS)
+		target_cars = clampi(mini(mini(pop_cars, vol_cars), road_cap_cars), 2, MAX_CARS)
+	else:
+		target_cars = clampi(int(round(total_lane_len / 55.0)), 1, 4)
+
+	var target_trucks := 0
+	if not _freight_segments.is_empty() and (goods > 0 or active_segs > 0):
+		var goods_t := pow(clampf(float(goods) / 600.0, 0.0, 1.0), 0.72)
+		var goods_trucks := clampi(int(round(lerpf(1.0, float(MAX_TRUCKS), goods_t))), 1, MAX_TRUCKS)
+		var road_cap_trucks := clampi(int(round(total_lane_len / 55.0)), 1, MAX_TRUCKS)
+		target_trucks = clampi(mini(goods_trucks, road_cap_trucks), 1, MAX_TRUCKS)
 
 	var active_bus_stops := 0
 	if service_manager != null:
@@ -940,9 +967,21 @@ func _step_pool(pool: Dictionary, sim_dt: float, v_type: int, target_count: int)
 				heading2 = tang.normalized() if tang.length_squared() > 0.0001 else fwd
 
 		var t_along_ab := (d_cur / seg_len) if dir_s == 1 else (1.0 - d_cur / seg_len)
-		var y_elev := _sample_road_elevation(seg_id, clampf(t_along_ab, 0.0, 1.0))
+		var t_clamped := clampf(t_along_ab, 0.0, 1.0)
+		var y_elev := _sample_road_elevation(seg_id, t_clamped, pos2)
 
-		var fwd3 := Vector3(heading2.x, 0.0, heading2.y)
+		var pitch_dy := 0.0
+		if seg_len > 0.5:
+			var dt := minf(0.8 / seg_len, 0.25)
+			var t_ahead := clampf(t_clamped + (dt if dir_s == 1 else -dt), 0.0, 1.0)
+			var t_behind := clampf(t_clamped - (dt if dir_s == 1 else -dt), 0.0, 1.0)
+			var p_ahead := pos2 + heading2 * 0.8
+			var p_behind := pos2 - heading2 * 0.8
+			var y_ahead := _sample_road_elevation(seg_id, t_ahead, p_ahead)
+			var y_behind := _sample_road_elevation(seg_id, t_behind, p_behind)
+			pitch_dy = (y_ahead - y_behind) / 1.6
+
+		var fwd3 := Vector3(heading2.x, pitch_dy, heading2.y)
 		var xform := Transform3D.IDENTITY
 		if fwd3.length_squared() > 0.0001:
 			xform.basis = Basis.looking_at(fwd3.normalized(), Vector3.UP)
@@ -994,26 +1033,24 @@ func _choose_next_segment(current_seg_id: int, at_node_id: int, v_type: int) -> 
 	return choices[choices.size() - 1]
 
 
-func _sample_road_elevation(seg_id: int, t_ab: float) -> float:
+func _sample_road_elevation(seg_id: int, t_ab: float, _world_pos_2d: Vector2 = Vector2.ZERO) -> float:
 	var base_y := 0.04
 	if not _seg_bridges.has(seg_id) or road_network == null or not road_network.segments.has(seg_id):
 		return base_y
 
 	var seg: RoadNetwork.RoadSegment = road_network.segments[seg_id]
-	var total_len: float = road_network.nodes[seg.node_a].pos.distance_to(road_network.nodes[seg.node_b].pos)
+	var na_pos: Vector2 = road_network.nodes[seg.node_a].pos
+	var nb_pos: Vector2 = road_network.nodes[seg.node_b].pos
+	var total_len: float = na_pos.distance_to(nb_pos)
 	if total_len <= 0.01:
 		return base_y
 
-	var deck_y := road_network.bridge_height + 0.02
 	for span_v: Variant in _seg_bridges[seg_id]:
 		var span: Vector2 = span_v
 		if t_ab >= span.x and t_ab <= span.y:
 			var span_meters := maxf(0.01, (span.y - span.x) * total_len)
-			var ramp_len := minf(2.2, span_meters * 0.28)
 			var dist_in_span := (t_ab - span.x) * total_len
-			var dist_from_end := minf(dist_in_span, span_meters - dist_in_span)
-			var ramp_t := clampf(dist_from_end / maxf(0.01, ramp_len), 0.0, 1.0)
-			return lerpf(base_y, deck_y, ramp_t)
+			return RoadNetwork.sample_bridge_arch_y(dist_in_span, span_meters, road_network.bridge_height, 0.0, 0.0) + 0.015
 	return base_y
 
 

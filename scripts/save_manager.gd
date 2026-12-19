@@ -3,7 +3,7 @@ class_name SaveManager
 
 const SAVE_DIR := "user://saves/"
 const LEGACY_SAVE_PATH := "user://city_save.json"
-const SAVE_VERSION := 3
+const SAVE_VERSION := 4
 
 signal save_list_changed
 
@@ -294,6 +294,7 @@ func _make_unique_slot_id(city_name: String) -> String:
 func _serialize_map() -> Dictionary:
 	return {
 		"seed": map_generator.current_seed,
+		"map_size_preset": int(map_generator.map_size_preset),
 		"include_river": map_generator.include_river,
 		"include_coast": map_generator.include_coast,
 		"spawn_lake": map_generator.spawn_lake,
@@ -402,6 +403,7 @@ func _serialize_services() -> Dictionary:
 			"size": _v2_to_arr(s.size),
 			"polygon": poly_arr,
 			"road_segment_id": s.road_segment_id,
+			"upgrade_level": s.upgrade_level,
 		})
 
 	return {
@@ -484,11 +486,20 @@ func _serialize_camera() -> Dictionary:
 func _deserialize_map(m: Dictionary) -> void:
 	if map_generator == null:
 		return
+	# Older saves without map_size_preset were built on the original 480x480 (SMALL) map
+	var preset_int := int(m.get("map_size_preset", int(MapGenerator.MapSize.SMALL)))
+	preset_int = clampi(preset_int, int(MapGenerator.MapSize.SMALL), int(MapGenerator.MapSize.LARGE))
+	map_generator.apply_map_size_preset(preset_int as MapGenerator.MapSize)
 	map_generator.include_river = bool(m.get("include_river", true))
 	map_generator.include_coast = bool(m.get("include_coast", true))
 	map_generator.spawn_lake = bool(m.get("spawn_lake", true))
 	var saved_seed := int(m.get("seed", 1))
 	map_generator.generate_map(saved_seed)
+
+	if camera != null and camera.get_parent() is MapCameraRig:
+		var rig := camera.get_parent() as MapCameraRig
+		var cfg := MapGenerator.get_preset_config(map_generator.map_size_preset)
+		rig.sync_map_size(cfg["size"], float(cfg["zoom_max"]), float(cfg["default_zoom"]), false)
 
 
 func _deserialize_roads(r: Dictionary) -> void:
@@ -625,7 +636,8 @@ func _deserialize_services(s_data: Dictionary) -> void:
 			_arr_to_v2(sd["outward_normal"]),
 			_arr_to_v2(sd["size"]),
 			poly,
-			int(sd.get("road_segment_id", -1))
+			int(sd.get("road_segment_id", -1)),
+			int(sd.get("upgrade_level", 1))
 		)
 
 

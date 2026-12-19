@@ -10,14 +10,10 @@ config_version=5
 
 [application]
 
-config/name="CityTop"
+config/name="Parcel & Path"
 run/main_scene="uid://dr1rpcylk2f7l"
 config/features=PackedStringArray("4.7", "Mobile")
-config/icon="res://icon.svg"
-
-[autoload]
-
-_mcp_game_helper="*res://addons/godot_ai/runtime/game_helper.gd"
+config/icon="uid://uhwhi1r3saj5"
 
 [display]
 
@@ -25,10 +21,6 @@ window/size/viewport_width=1280
 window/size/viewport_height=720
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
-
-[editor_plugins]
-
-enabled=PackedStringArray("res://addons/godot_ai/plugin.cfg")
 
 [physics]
 
@@ -38,4 +30,5 @@ enabled=PackedStringArray("res://addons/godot_ai/plugin.cfg")
 
 rendering_device/driver.windows="d3d12"
 renderer/rendering_method="mobile"
+textures/vram_compression/import_etc2_astc=true
 lights_and_shadows/directional_shadow/soft_shadow_filter_quality=3

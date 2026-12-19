@@ -106,6 +106,7 @@ var _civic_health_pct: Label
 var _civic_health_effects: Label
 var _civic_edu_pct: Label
 var _civic_edu_effects: Label
+var _civic_stage_lbl: Label
 var _civic_res_tier_lbl: Label
 var _civic_com_tier_lbl: Label
 var _civic_ind_grade_lbl: Label
@@ -305,7 +306,7 @@ func _build_cashflow_page() -> Control:
 	left_col.add_theme_constant_override("separation", 2)
 	sum_hbox.add_child(left_col)
 	left_col.add_child(UITheme.make_kicker_label("Treasury Balance"))
-	_treasury_val = UITheme.make_value_label("$15,000", false, 18)
+	_treasury_val = UITheme.make_value_label("$22,000", false, 18)
 	left_col.add_child(_treasury_val)
 
 	sum_hbox.add_child(UITheme.make_v_divider())
@@ -593,6 +594,13 @@ func _build_civic_page() -> Control:
 
 	prog_vbox.add_child(UITheme.make_kicker_label("City Progression & Building Tiers"))
 	prog_vbox.add_child(UITheme.make_h_divider())
+
+	_civic_stage_lbl = Label.new()
+	_civic_stage_lbl.text = "Small City · Target Mix: 50% Res · 20% Com · 30% Ind"
+	_civic_stage_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_civic_stage_lbl.add_theme_font_size_override("font_size", 11)
+	_civic_stage_lbl.add_theme_color_override("font_color", UITheme.PALETTE["text_primary"])
+	prog_vbox.add_child(_civic_stage_lbl)
 
 	_civic_res_tier_lbl = _add_progression_row(prog_vbox, "Residential", UITheme.PALETTE["zone_res"])
 	_civic_com_tier_lbl = _add_progression_row(prog_vbox, "Commercial", UITheme.PALETTE["zone_com"])
@@ -1057,6 +1065,16 @@ func _refresh_civic_tab() -> void:
 	var com_bonus := int(round((economy_manager.get_education_commercial_multiplier() - 1.0) * 100.0))
 	var poll_rad_pct := int(round(economy_manager.get_education_pollution_multiplier() * 100.0))
 	_civic_edu_effects.text = "Com Tax +%d%% · Factory Poll %d%%" % [com_bonus, poll_rad_pct]
+
+	if _civic_stage_lbl != null:
+		var stage_name := economy_manager.get_city_stage_name()
+		var mix := economy_manager.get_target_rci_ratios()
+		_civic_stage_lbl.text = "%s · Target Mix: %d%% Res · %d%% Com · %d%% Ind" % [
+			stage_name,
+			int(round(float(mix.get("res", 0.50)) * 100.0)),
+			int(round(float(mix.get("com", 0.20)) * 100.0)),
+			int(round(float(mix.get("ind", 0.30)) * 100.0)),
+		]
 
 	var res_prog := economy_manager.evaluate_zone_progression(ZoneManager.ZoneType.RESIDENTIAL)
 	_civic_res_tier_lbl.text = "Tier %d: %s · %s" % [

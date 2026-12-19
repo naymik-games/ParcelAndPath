@@ -9,6 +9,7 @@ enum ViewMode {
 }
 
 @export var map_size: Vector2 = Vector2(240.0, 240.0)
+@export var map_generator: MapGenerator
 @export var pan_speed: float = 110.0
 @export var drag_pan_sensitivity: float = 1.0
 @export var zoom_min: float = 35.0
@@ -65,7 +66,25 @@ func _ready() -> void:
 	_last_iso_yaw_deg = iso_default_yaw_deg
 	if camera != null:
 		_default_fov_deg = camera.fov
+	if map_generator == null and get_tree().current_scene != null:
+		map_generator = get_tree().current_scene.find_child("MapGenerator", true, false) as MapGenerator
+	if map_generator != null:
+		var cfg := MapGenerator.get_preset_config(map_generator.map_size_preset)
+		sync_map_size(cfg["size"], float(cfg["zoom_max"]), float(cfg["default_zoom"]), false)
+		_zoom_dist = default_zoom
 	_update_camera_transform()
+
+
+func sync_map_size(new_size: Vector2, new_zoom_max: float, new_default_zoom: float, recenter: bool = false) -> void:
+	map_size = new_size
+	zoom_max = maxf(zoom_min + 20.0, new_zoom_max)
+	default_zoom = clampf(new_default_zoom, zoom_min, zoom_max)
+	_zoom_dist = clampf(_zoom_dist, zoom_min, zoom_max)
+	_clamp_target()
+	if recenter:
+		center_camera(true, true, false)
+	else:
+		_update_camera_transform()
 
 
 func is_isometric() -> bool:
@@ -441,7 +460,7 @@ func _compute_effective_boom_distance() -> float:
 
 
 func _update_camera_transform() -> void:
-	global_position = _target_pos
+	global_position = Vector3(_target_pos.x, 0.0, _target_pos.z)
 	rotation_degrees = Vector3(_current_pitch_deg, _current_yaw_deg, 0.0)
 	if camera:
 		camera.position = Vector3(0.0, 0.0, _compute_effective_boom_distance())

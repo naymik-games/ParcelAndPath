@@ -11,6 +11,7 @@ extends CanvasLayer
 @export var economy_manager: EconomyManager
 @export var save_manager: SaveManager
 @export var overlay_renderer: MapOverlayRenderer
+@export var selection_highlight: SelectionHighlight
 @export var camera_rig: MapCameraRig
 @export var camera: Camera3D
 
@@ -30,6 +31,7 @@ func _ready() -> void:
 	BuildingCatalog.ensure_initialized()
 	_auto_resolve_references()
 	_ensure_overlay_renderer()
+	_ensure_selection_highlight()
 	_build_ui_modules()
 	_connect_signals()
 
@@ -69,6 +71,8 @@ func _auto_resolve_references() -> void:
 		save_manager = root.find_child("SaveManager", true, false) as SaveManager
 	if overlay_renderer == null:
 		overlay_renderer = root.find_child("MapOverlayRenderer", true, false) as MapOverlayRenderer
+	if selection_highlight == null:
+		selection_highlight = root.find_child("SelectionHighlight", true, false) as SelectionHighlight
 	if camera == null:
 		camera = get_viewport().get_camera_3d()
 	if camera_rig == null:
@@ -93,6 +97,22 @@ func _ensure_overlay_renderer() -> void:
 		overlay_renderer.economy_manager = economy_manager
 
 
+func _ensure_selection_highlight() -> void:
+	if selection_highlight == null:
+		var root := get_tree().current_scene
+		if root != null:
+			selection_highlight = SelectionHighlight.new()
+			selection_highlight.name = "SelectionHighlight"
+			root.add_child.call_deferred(selection_highlight)
+	if selection_highlight != null:
+		selection_highlight.map_generator = map_generator
+		selection_highlight.road_network = road_network
+		selection_highlight.zone_manager = zone_manager
+		selection_highlight.building_manager = building_manager
+		selection_highlight.service_manager = service_manager
+		selection_highlight.economy_manager = economy_manager
+
+
 func _build_ui_modules() -> void:
 	# 1. World Overlay Badges + Legend + Selector Strip (bottom layer)
 	_overlay_hud = OverlayHudUI.new()
@@ -104,6 +124,7 @@ func _build_ui_modules() -> void:
 	_world_inspect = WorldInspectUI.new()
 	_world_inspect.camera = camera
 	_world_inspect.camera_rig = camera_rig
+	_world_inspect.map_generator = map_generator
 	_world_inspect.road_network = road_network
 	_world_inspect.road_builder = road_builder
 	_world_inspect.zone_manager = zone_manager
@@ -155,6 +176,7 @@ func _build_ui_modules() -> void:
 func _connect_signals() -> void:
 	# Setup Menu Signals
 	_setup_menu.play_requested.connect(_on_play_requested)
+	_setup_menu.map_size_changed.connect(_on_map_size_changed)
 	_setup_menu.terrain_toggled.connect(_on_terrain_toggled)
 	_setup_menu.regenerate_requested.connect(_on_regenerate_requested)
 	_setup_menu.load_slot_requested.connect(_load_slot)
@@ -171,15 +193,32 @@ func _connect_signals() -> void:
 		_world_inspect.hide_inspect(true)
 	)
 	_build_toolbar.tool_activated.connect(func() -> void:
+		if _world_inspect:
+			_world_inspect.hide_inspect()
+		if selection_highlight:
+			selection_highlight.clear_highlight()
 		if _budget_panel and _budget_panel.visible:
 			_budget_panel.set_panel_visible(false)
 		if _alerts_panel and _alerts_panel.visible:
 			_alerts_panel.set_panel_visible(false)
 	)
 	_world_inspect.road_upgrade_requested.connect(_build_toolbar.open_road_upgrade_for_segment)
+	_world_inspect.service_upgrade_requested.connect(_on_service_upgrade_requested)
 	_world_inspect.build_confirmed.connect(_on_confirm_build_pressed)
 	_world_inspect.build_cancelled.connect(_on_cancel_build_pressed)
 	_world_inspect.build_undo.connect(_on_undo_build_pressed)
+	_world_inspect.selection_changed.connect(func(kind: String, target_id: int) -> void:
+		if selection_highlight:
+			selection_highlight.highlight_inspect(kind, target_id)
+	)
+	_world_inspect.selection_cleared.connect(func() -> void:
+		if selection_highlight:
+			selection_highlight.clear_highlight()
+	)
+	_alerts_panel.locate_requested.connect(func(target: Dictionary) -> void:
+		if selection_highlight:
+			selection_highlight.highlight_alert_target(target)
+	)
 
 	# Right Utility Toolbar Signals
 	_right_toolbar.overlays_toggled.connect(_overlay_hud.set_selector_visible)
@@ -197,7 +236,7 @@ func _connect_signals() -> void:
 	# Simulation & Builder Signals
 	if road_builder:
 		road_builder.confirmation_changed.connect(func(active: bool, world_pos: Vector3, cost: int) -> void:
-			_world_inspect.set_confirmation(active, world_pos, cost, road_builder.can_undo_point())
+			_world_inspect.set_confirmation(active, world_pos, cost, road_builder.can_undo_point(), "✓ Build", road_builder.can_confirm_build())
 		)
 		road_builder.path_style_changed.connect(_build_toolbar.sync_road_path_style)
 		road_builder.status_changed.connect(func(msg: String) -> void:
@@ -205,8 +244,16 @@ func _connect_signals() -> void:
 		)
 	if road_network:
 		road_network.road_added.connect(func(_id: int) -> void: _overlay_hud.refresh())
-		road_network.road_removed.connect(func(_id: int) -> void: _overlay_hud.refresh())
-		road_network.road_upgraded.connect(func(_id: int) -> void: _overlay_hud.refresh())
+		road_network.road_removed.connect(func(_id: int) -> void:
+			_overlay_hud.refresh()
+			if selection_highlight:
+				selection_highlight.refresh_current()
+		)
+		road_network.road_upgraded.connect(func(_id: int) -> void:
+			_overlay_hud.refresh()
+			if selection_highlight:
+				selection_highlight.refresh_current()
+		)
 	if service_builder:
 		service_builder.confirmation_changed.connect(_world_inspect.set_confirmation)
 		service_builder.placement_completed.connect(func() -> void:
@@ -214,13 +261,23 @@ func _connect_signals() -> void:
 			_overlay_hud.refresh()
 		)
 	if zone_builder:
-		zone_builder.confirmation_changed.connect(_world_inspect.set_confirmation)
+		zone_builder.confirmation_changed.connect(func(active: bool, world_pos: Vector3, cost: int) -> void:
+			_world_inspect.set_confirmation(active, world_pos, cost, zone_builder.can_undo_point(), "✓ Build", zone_builder.is_confirming_zone())
+		)
 		zone_builder.status_changed.connect(func(msg: String) -> void:
 			_world_inspect.show_notice(msg)
 		)
 	if zone_manager:
-		zone_manager.parcel_removed.connect(func(_id: int) -> void: _overlay_hud.refresh())
-		zone_manager.zones_cleared.connect(_overlay_hud.refresh)
+		zone_manager.parcel_removed.connect(func(_id: int) -> void:
+			_overlay_hud.refresh()
+			if selection_highlight:
+				selection_highlight.refresh_current()
+		)
+		zone_manager.zones_cleared.connect(func() -> void:
+			_overlay_hud.refresh()
+			if selection_highlight:
+				selection_highlight.clear_highlight()
+		)
 	if building_manager:
 		building_manager.building_renovated.connect(_on_building_renovated)
 		building_manager.building_downgraded.connect(_on_building_downgraded)
@@ -296,6 +353,8 @@ func _on_building_revitalized(building_id: int) -> void:
 func _post_lifecycle_notice(msg: String) -> void:
 	if _overlay_hud:
 		_overlay_hud.refresh()
+	if selection_highlight:
+		selection_highlight.refresh_current()
 	if _world_inspect == null:
 		return
 	# Don't overwrite an active service placement preview or a player-tapped entity inspect
@@ -343,6 +402,8 @@ func _set_play_mode(active: bool) -> void:
 			economy_manager.set_sim_speed(EconomyManager.SimSpeed.PAUSED)
 
 	if not active:
+		if selection_highlight:
+			selection_highlight.clear_highlight()
 		if _budget_panel:
 			_budget_panel.set_panel_visible(false)
 		if _alerts_panel:
@@ -353,6 +414,11 @@ func _sync_terrain_from_setup() -> void:
 	if map_generator == null or _setup_menu == null:
 		return
 	var opts := _setup_menu.get_terrain_options()
+	var preset: MapGenerator.MapSize = opts.get("map_size_preset", MapGenerator.MapSize.MEDIUM)
+	map_generator.apply_map_size_preset(preset)
+	if camera_rig != null:
+		var cfg := MapGenerator.get_preset_config(preset)
+		camera_rig.sync_map_size(cfg["size"], float(cfg["zoom_max"]), float(cfg["default_zoom"]), false)
 	map_generator.include_river = opts["include_river"]
 	map_generator.include_coast = opts["include_coast"]
 	map_generator.spawn_lake = opts["spawn_lake"]
@@ -364,6 +430,8 @@ func _update_seed_display() -> void:
 
 
 func _clear_world_for_new_map() -> void:
+	if selection_highlight:
+		selection_highlight.clear_highlight()
 	if building_manager:
 		building_manager.clear_all()
 	if service_manager:
@@ -374,6 +442,18 @@ func _clear_world_for_new_map() -> void:
 		road_network.clear_all()
 	if economy_manager:
 		economy_manager.reset_economy()
+
+
+func _on_map_size_changed(preset: MapGenerator.MapSize) -> void:
+	if map_generator == null:
+		return
+	map_generator.apply_map_size_preset(preset)
+	if camera_rig != null:
+		var cfg := MapGenerator.get_preset_config(preset)
+		camera_rig.sync_map_size(cfg["size"], float(cfg["zoom_max"]), float(cfg["default_zoom"]), true)
+	_clear_world_for_new_map()
+	map_generator.generate_map(map_generator.current_seed)
+	_update_seed_display()
 
 
 func _on_terrain_toggled(include_river: bool, include_coast: bool, spawn_lake: bool) -> void:
@@ -439,12 +519,36 @@ func _load_slot(slot_id: String) -> void:
 				map_generator.current_seed,
 				map_generator.include_river,
 				map_generator.include_coast,
-				map_generator.spawn_lake
+				map_generator.spawn_lake,
+				map_generator.map_size_preset
 			)
 		_set_play_mode(true)
 
 
+func _on_service_upgrade_requested(service_id: int) -> void:
+	if service_manager == null or economy_manager == null:
+		return
+	var srv: ServiceBuildingManager.ServiceInstance = service_manager.services.get(service_id)
+	if srv == null or not service_manager.can_upgrade_service(service_id):
+		return
+	var cost := economy_manager.get_service_upgrade_cost(srv)
+	if not economy_manager.can_afford(cost):
+		return
+	if service_manager.upgrade_service(service_id):
+		economy_manager.spend(cost)
+		economy_manager.recalculate_service_loads()
+		if economy_manager.is_instant_build_active() and economy_manager.building_manager != null:
+			economy_manager.building_manager.develop_instant_build_zones()
+			economy_manager.recalculate_service_loads()
+		economy_manager.economy_updated.emit()
+		_overlay_hud.refresh()
+		_world_inspect.inspect_service_by_id(service_id)
+
+
 func _on_confirm_build_pressed() -> void:
+	if _world_inspect and _world_inspect.has_pending_service_upgrade():
+		_world_inspect.confirm_pending_service_upgrade()
+		return
 	if road_builder and road_builder.can_confirm_build():
 		road_builder.confirm_build()
 	elif zone_builder and zone_builder.is_confirming_zone():
@@ -457,9 +561,14 @@ func _on_confirm_build_pressed() -> void:
 func _on_undo_build_pressed() -> void:
 	if road_builder and road_builder.can_undo_point():
 		road_builder.undo_last_point()
+	elif zone_builder and zone_builder.can_undo_point():
+		zone_builder.undo_last_point()
 
 
 func _on_cancel_build_pressed() -> void:
+	if _world_inspect and _world_inspect.has_pending_service_upgrade():
+		_world_inspect.cancel_pending_service_upgrade()
+		return
 	if road_builder and road_builder.state != RoadBuilder.State.DISABLED:
 		road_builder.cancel_build()
 	if zone_builder and zone_builder.mode != ZoneBuilder.ToolMode.NONE:

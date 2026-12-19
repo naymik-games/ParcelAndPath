@@ -187,7 +187,7 @@ func _build_economy_bar() -> void:
 	_hud_city_label = UITheme.make_kicker_label("New City", true)
 	balance_vbox.add_child(_hud_city_label)
 
-	_funds_label = UITheme.make_value_label("$15,000", true, 17)
+	_funds_label = UITheme.make_value_label("$22,000", true, 17)
 	balance_vbox.add_child(_funds_label)
 
 	var cash_box := UITheme.make_hud_compartment(hbox, 16)

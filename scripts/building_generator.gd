@@ -119,40 +119,29 @@ static func generate_compound(
 	tier_level: int = 1,
 	is_abandoned: bool = false
 ) -> Dictionary:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-
+	var mb := ArchMeshBuilder.new()
 	var local_trees: Array[Vector3] = []
 
 	match zone_type:
 		ZoneManager.ZoneType.RESIDENTIAL:
-			_build_residential(st, building_size, merge_count, rng, local_trees, local_lot_poly, building_offset, tier_level, is_abandoned)
+			_build_residential(mb, building_size, merge_count, rng, local_trees, local_lot_poly, building_offset, tier_level, is_abandoned)
 		ZoneManager.ZoneType.COMMERCIAL:
-			_build_commercial(st, building_size, merge_count, rng, local_trees, local_lot_poly, building_offset, tier_level, is_abandoned)
+			_build_commercial(mb, building_size, merge_count, rng, local_trees, local_lot_poly, building_offset, tier_level, is_abandoned)
 		ZoneManager.ZoneType.INDUSTRIAL:
-			_build_industrial(st, building_size, merge_count, rng, local_trees, local_lot_poly, building_offset, tier_level, is_abandoned)
+			_build_industrial(mb, building_size, merge_count, rng, local_trees, local_lot_poly, building_offset, tier_level, is_abandoned)
 
 	if is_abandoned:
 		local_trees.clear()
 
-	st.generate_normals()
-	var mesh := st.commit()
-
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.94 if is_abandoned else 0.88
-	mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-	mesh.surface_set_material(0, mat)
-
 	return {
-		"mesh": mesh,
+		"mesh": mb.commit(is_abandoned),
 		"local_trees": local_trees,
 	}
 
 
 # --- RESIDENTIAL ---
 static func _build_residential(
-	st: SurfaceTool,
+	mb: ArchMeshBuilder,
 	size: Vector2,
 	merge_count: int,
 	rng: RandomNumberGenerator,
@@ -162,224 +151,440 @@ static func _build_residential(
 	tier_level: int = 1,
 	is_abandoned: bool = false
 ) -> void:
-	var w := size.x
-	var d := size.y
+	# RNG draw #1 MUST remain style_roll for BuildingManager._pick_suitability_biased_seed()
+	var style_roll := rng.randf()
+	var tier := clampi(tier_level, 1, 3)
+	var w := maxf(4.0, size.x)
+	var d := maxf(4.0, size.y)
 	var hw := w * 0.5
 	var hd := d * 0.5
 
-	var style_roll := rng.randf()
-	var lawn_col := Color(0.37, 0.54, 0.21).lightened(rng.randf_range(-0.03, 0.04))
-	var fence_col := Color(0.32, 0.44, 0.19)
+	var lawn_col := (Color(0.41, 0.57, 0.25) if tier >= 3 else Color(0.44, 0.60, 0.26)).lightened(rng.randf_range(-0.03, 0.03))
+	var fence_col := Color(0.72, 0.71, 0.68) if tier >= 3 else Color(0.36, 0.50, 0.21)
 	if is_abandoned:
 		lawn_col = Color(0.36, 0.35, 0.21) # Overgrown dry weeds
 		fence_col = _abandoned_tint(fence_col, true, 0.20)
 
+	var fence_h := 0.20 if tier >= 3 else 0.34
 	if local_lot_poly.size() >= 3:
-		_add_triangulated_poly_xz(st, local_lot_poly, 0.015, lawn_col)
-		_add_polygon_perimeter_fence(st, local_lot_poly, 0.34, 0.14, fence_col, true)
+		mb.add_triangulated_poly_xz(local_lot_poly, 0.015, lawn_col)
+		_mb_polygon_perimeter_fence(mb, local_lot_poly, fence_h, 0.15, fence_col, tier < 3)
 	else:
-		_add_flat_quad(st, Vector2.ZERO, Vector2(w - 0.25, d - 0.25), 0.015, lawn_col)
-		_add_box(st, Vector3(0.0, 0.18, hd - 0.2), Vector3(w - 0.4, 0.36, 0.16), fence_col)
-		_add_box(st, Vector3(-hw + 0.2, 0.18, 0.4), Vector3(0.16, 0.36, d - 1.2), fence_col)
-		_add_box(st, Vector3(hw - 0.2, 0.18, 0.4), Vector3(0.16, 0.36, d - 1.2), fence_col)
+		mb.add_flat_quad(Vector2.ZERO, Vector2(w - 0.25, d - 0.25), 0.015, lawn_col)
+		mb.add_box(Vector3(0.0, fence_h * 0.5, hd - 0.2), Vector3(w - 0.4, fence_h, 0.16), fence_col, 0.08)
+		mb.add_box(Vector3(-hw + 0.2, fence_h * 0.5, 0.4), Vector3(0.16, fence_h, d - 1.2), fence_col, 0.08)
+		mb.add_box(Vector3(hw - 0.2, fence_h * 0.5, 0.4), Vector3(0.16, fence_h, d - 1.2), fence_col, 0.08)
 
 	var wall_col: Color = RES_WALLS[rng.randi_range(0, RES_WALLS.size() - 1)]
 	var roof_col: Color = RES_ROOFS[rng.randi_range(0, RES_ROOFS.size() - 1)]
-	if merge_count >= 2:
-		roof_col = roof_col.lerp(Color(0.36, 0.52, 0.32), 0.55)
+	if merge_count >= 2 and tier == 2:
+		roof_col = roof_col.lerp(Color(0.36, 0.52, 0.32), 0.45)
 	wall_col = _abandoned_tint(wall_col, is_abandoned, 0.26)
 	roof_col = _abandoned_tint(roof_col, is_abandoned, 0.30)
-	var drive_col := Color(0.56, 0.55, 0.51) if is_abandoned else Color(0.75, 0.74, 0.70)
+	var drive_col := Color(0.56, 0.55, 0.51) if is_abandoned else Color(0.79, 0.78, 0.74)
+	var glass_col := _abandoned_tint(Color(0.27, 0.48, 0.66), is_abandoned, 0.36)
+	var trim_col := _abandoned_tint(Color(0.95, 0.93, 0.89), is_abandoned, 0.26)
+	var slate_col := _abandoned_tint(Color(0.34, 0.38, 0.44), is_abandoned, 0.24)
+	var door_col := _abandoned_tint(Color(0.48, 0.31, 0.22), is_abandoned, 0.26)
+	var plinth_col := _abandoned_tint(Color(0.78, 0.45, 0.34), is_abandoned, 0.26)
 
-	if merge_count == 1:
-		var side := -1.0 if rng.randf() < 0.5 else 1.0
+	if tier == 1:
+		# === TIER 1: DETACHED HOMES ===
+		if merge_count == 1:
+			var side := -1.0 if rng.randf() < 0.5 else 1.0
+			if style_roll >= 0.72 and w >= 6.0 and d >= 7.2:
+				# Upper-Class Pool Villa w/ Framed Windows, Chimney & Garage Door
+				var drive_w := minf(2.1, w * 0.28)
+				var drive_x := b_off.x + side * (hw - drive_w * 0.5 - 0.25)
+				var drive_len := d * 0.44
+				mb.add_flat_quad(Vector2(drive_x, b_off.y - hd + drive_len * 0.5), Vector2(drive_w, drive_len), 0.02, drive_col)
+				if rng.randf() < 0.65 and not is_abandoned:
+					var car_col: Color = CAR_COLORS[rng.randi_range(0, CAR_COLORS.size() - 1)]
+					_mb_parked_car(mb, Vector2(drive_x, b_off.y - hd + drive_len * 0.55), 1.52, 0.86, car_col, true)
 
-		if style_roll >= 0.72 and w >= 6.0 and d >= 7.2:
-			# Upper-Class Pool Villa
-			var drive_w := minf(2.1, w * 0.28)
-			var drive_x := b_off.x + side * (hw - drive_w * 0.5 - 0.25)
-			var drive_len := d * 0.44
-			_add_flat_quad(st, Vector2(drive_x, b_off.y - hd + drive_len * 0.5), Vector2(drive_w, drive_len), 0.02, drive_col)
-			if rng.randf() < 0.65 and not is_abandoned:
-				var car_col: Color = CAR_COLORS[rng.randi_range(0, CAR_COLORS.size() - 1)]
-				_add_box(st, Vector3(drive_x, 0.28, b_off.y - hd + drive_len * 0.55), Vector3(0.85, 0.48, 1.5), car_col)
+				var bw := w * 0.64
+				var bd := d * 0.40
+				var bh := rng.randf_range(1.90, 2.38)
+				var bx := b_off.x - side * (w * 0.11)
+				var bz := b_off.y - hd * 0.18
+				mb.add_box(Vector3(bx, bh * 0.5, bz), Vector3(bw, bh, bd), wall_col, 0.10)
+				mb.add_hip_roof(Vector3(bx, bh, bz), Vector3(bw + 0.42, 0.90, bd + 0.42), roof_col, trim_col, true)
+				mb.add_window_grid(Vector3(bx, 0.0, bz), Vector3(bw, bh, bd), 1, 1.35, 0.66, 0.78, 0.55, 0.36, glass_col, trim_col)
+				mb.add_front_door(Vector3(bx - side * (bw * 0.18), 0.02, bz - bd * 0.5), Vector3(0.0, 0.0, -1.0), 0.64, 1.24, door_col, glass_col, trim_col)
 
-			var bw := w * 0.64
-			var bd := d * 0.40
-			var bh := rng.randf_range(1.85, 2.35)
-			var bx := b_off.x - side * (w * 0.11)
-			var bz := b_off.y - hd * 0.18
-			_add_box(st, Vector3(bx, bh * 0.5, bz), Vector3(bw, bh, bd), wall_col)
-			_add_hip_roof(st, Vector3(bx, bh, bz), Vector3(bw + 0.32, 0.85, bd + 0.32), roof_col)
+				var gar_w := bw * 0.46
+				var gar_d := bd * 0.58
+				var gx := bx + side * (bw * 0.38)
+				var gz := bz - bd * 0.16
+				mb.add_box(Vector3(gx, bh * 0.40, gz), Vector3(gar_w, bh * 0.80, gar_d), wall_col.darkened(0.03), 0.10)
+				mb.add_gable_roof(Vector3(gx, bh * 0.80, gz), Vector3(gar_w + 0.30, 0.58, gar_d + 0.30), roof_col.darkened(0.04), false, trim_col, false, wall_col)
+				mb.add_garage_door(Vector3(gx, 0.02, gz - gar_d * 0.5), Vector3(0.0, 0.0, -1.0), minf(1.35, gar_w * 0.70), minf(1.22, bh * 0.62), trim_col.darkened(0.08), trim_col)
 
-			var gar_w := bw * 0.46
-			var gar_d := bd * 0.58
-			var gx := bx + side * (bw * 0.38)
-			var gz := bz - bd * 0.16
-			_add_box(st, Vector3(gx, bh * 0.40, gz), Vector3(gar_w, bh * 0.80, gar_d), wall_col.darkened(0.03))
-			_add_gable_roof(st, Vector3(gx, bh * 0.80, gz), Vector3(gar_w + 0.2, 0.55, gar_d + 0.2), roof_col.darkened(0.04), false)
+				var house_rear := bz + bd * 0.5
+				var rear_avail := (b_off.y + hd - 0.35) - (house_rear + 0.30)
+				if rear_avail >= 2.2:
+					var pool_w := clampf(w * 0.48, 2.4, 4.2)
+					var pool_d := clampf(rear_avail * 0.72, 1.8, 2.8)
+					var pool_x := b_off.x - side * (w * 0.08)
+					var pool_z := house_rear + 0.30 + pool_d * 0.5
+					_mb_swimming_pool(mb, Vector2(pool_x, pool_z), Vector2(pool_w, pool_d), is_abandoned)
 
-			var house_rear := bz + bd * 0.5
-			var rear_avail := (b_off.y + hd - 0.35) - (house_rear + 0.30)
-			if rear_avail >= 2.2:
-				var pool_w := clampf(w * 0.48, 2.4, 4.2)
-				var pool_d := clampf(rear_avail * 0.72, 1.8, 2.8)
-				var pool_x := b_off.x - side * (w * 0.08)
-				var pool_z := house_rear + 0.30 + pool_d * 0.5
-				_add_swimming_pool(st, Vector2(pool_x, pool_z), Vector2(pool_w, pool_d), is_abandoned)
+				local_trees.append(Vector3(b_off.x + side * (hw * 0.56), 0.0, b_off.y + hd * 0.56))
+				if rng.randf() < 0.55:
+					local_trees.append(Vector3(b_off.x - side * (hw * 0.58), 0.0, b_off.y + hd * 0.60))
 
-			local_trees.append(Vector3(b_off.x + side * (hw * 0.56), 0.0, b_off.y + hd * 0.56))
-			if rng.randf() < 0.55:
-				local_trees.append(Vector3(b_off.x - side * (hw * 0.58), 0.0, b_off.y + hd * 0.60))
+			elif style_roll < 0.34:
+				# Compact Starter Cottage with Covered Front Porch, Framed Windows & Chimney
+				var drive_x := b_off.x + side * (hw * 0.52)
+				var drive_len := d * 0.46
+				mb.add_flat_quad(Vector2(drive_x, b_off.y - hd + drive_len * 0.5), Vector2(1.25, drive_len), 0.02, drive_col)
+				if rng.randf() < 0.45 and not is_abandoned:
+					var car_col: Color = CAR_COLORS[rng.randi_range(0, CAR_COLORS.size() - 1)]
+					_mb_parked_car(mb, Vector2(drive_x, b_off.y - hd + drive_len * 0.55), 1.46, 0.82, car_col, true)
 
-		elif style_roll < 0.34:
-			# Compact Starter Cottage with Covered Front Porch
-			var drive_x := b_off.x + side * (hw * 0.52)
-			var drive_len := d * 0.46
-			_add_flat_quad(st, Vector2(drive_x, b_off.y - hd + drive_len * 0.5), Vector2(1.25, drive_len), 0.02, drive_col)
-			if rng.randf() < 0.45 and not is_abandoned:
-				var car_col: Color = CAR_COLORS[rng.randi_range(0, CAR_COLORS.size() - 1)]
-				_add_box(st, Vector3(drive_x, 0.28, b_off.y - hd + drive_len * 0.55), Vector3(0.82, 0.46, 1.45), car_col)
+				var bw := w * rng.randf_range(0.54, 0.62)
+				var bd := d * rng.randf_range(0.40, 0.47)
+				var bh := rng.randf_range(1.62, 1.92)
+				var bx := b_off.x - side * (w * 0.12)
+				var bz := b_off.y - hd * 0.04
+				mb.add_box(Vector3(bx, bh * 0.5, bz), Vector3(bw, bh, bd), wall_col, 0.10)
+				mb.add_hip_roof(Vector3(bx, bh, bz), Vector3(bw + 0.38, 0.78, bd + 0.38), roof_col, trim_col, true)
+				mb.add_window_grid(Vector3(bx, 0.0, bz), Vector3(bw, bh, bd), 1, 1.35, 0.62, 0.70, 0.48, 0.34, glass_col, trim_col, false, 14)
+				mb.add_front_door(Vector3(bx, 0.16, bz - bd * 0.5), Vector3(0.0, 0.0, -1.0), 0.60, 1.15, door_col, glass_col, trim_col)
+				if bw >= 3.2:
+					for ws: float in [-1.0, 1.0]:
+						mb.add_framed_window(Vector3(bx + ws * (bw * 0.32), bh * 0.54, bz - bd * 0.5), Vector3(1.0, 0.0, 0.0), Vector3(0.0, 0.0, -1.0), 0.54, 0.64, glass_col, trim_col, trim_col.darkened(0.10))
 
-			var bw := w * rng.randf_range(0.54, 0.62)
-			var bd := d * rng.randf_range(0.40, 0.47)
-			var bh := rng.randf_range(1.45, 1.75)
-			var bx := b_off.x - side * (w * 0.12)
-			var bz := b_off.y - hd * 0.04
-			_add_box(st, Vector3(bx, bh * 0.5, bz), Vector3(bw, bh, bd), wall_col)
-			_add_hip_roof(st, Vector3(bx, bh, bz), Vector3(bw + 0.28, 0.72, bd + 0.28), roof_col)
+				var porch_w := bw * 0.72
+				var porch_d := 0.95
+				var porch_z := bz - bd * 0.5 - porch_d * 0.5
+				mb.add_box(Vector3(bx, 0.08, porch_z), Vector3(porch_w, 0.16, porch_d), _abandoned_tint(Color(0.72, 0.60, 0.46), is_abandoned, 0.22), 0.08)
+				mb.add_box(Vector3(bx, bh * 0.80, porch_z), Vector3(porch_w + 0.18, 0.12, porch_d + 0.18), roof_col.darkened(0.06), 0.08, ArchMeshBuilder.SurfaceKind.OPAQUE, true)
+				for ps: float in [-1.0, 1.0]:
+					mb.add_box(Vector3(bx + ps * (porch_w * 0.44), bh * 0.42, porch_z - porch_d * 0.40), Vector3(0.11, bh * 0.74, 0.11), trim_col, 0.06)
 
-			var porch_w := bw * 0.72
-			var porch_d := 0.95
-			var porch_z := bz - bd * 0.5 - porch_d * 0.5
-			_add_box(st, Vector3(bx, 0.08, porch_z), Vector3(porch_w, 0.16, porch_d), _abandoned_tint(Color(0.68, 0.56, 0.42), is_abandoned, 0.22))
-			_add_box(st, Vector3(bx, bh * 0.78, porch_z), Vector3(porch_w + 0.14, 0.12, porch_d + 0.14), roof_col.darkened(0.06))
-			for ps: float in [-1.0, 1.0]:
-				_add_box(st, Vector3(bx + ps * (porch_w * 0.44), bh * 0.39, porch_z - porch_d * 0.40), Vector3(0.10, bh * 0.78, 0.10), _abandoned_tint(Color(0.94, 0.93, 0.90), is_abandoned, 0.24))
+				local_trees.append(Vector3(b_off.x + side * (hw * 0.52), 0.0, b_off.y + hd * 0.52))
+				if rng.randf() < 0.65:
+					local_trees.append(Vector3(b_off.x - side * (hw * 0.48), 0.0, b_off.y + hd * 0.58))
 
-			local_trees.append(Vector3(b_off.x + side * (hw * 0.52), 0.0, b_off.y + hd * 0.52))
-			if rng.randf() < 0.65:
-				local_trees.append(Vector3(b_off.x - side * (hw * 0.48), 0.0, b_off.y + hd * 0.58))
+			else:
+				# Suburban L-Wing Home + Backyard Patio, Framed Windows & Overhanging Gables
+				var drive_x := b_off.x + side * (hw * 0.48)
+				var drive_len := d * 0.46
+				mb.add_flat_quad(Vector2(drive_x, b_off.y - hd + drive_len * 0.5), Vector2(1.45, drive_len), 0.02, drive_col)
+				if rng.randf() < 0.50 and not is_abandoned:
+					var car_col: Color = CAR_COLORS[rng.randi_range(0, CAR_COLORS.size() - 1)]
+					_mb_parked_car(mb, Vector2(drive_x, b_off.y - hd + drive_len * 0.52), 1.50, 0.85, car_col, true)
 
+				var bw := w * rng.randf_range(0.56, 0.68)
+				var bd := d * rng.randf_range(0.45, 0.54)
+				var bh := rng.randf_range(1.75, 2.22)
+				var bx := b_off.x - side * (w * 0.10)
+				var bz := b_off.y - hd * 0.08
+				mb.add_box(Vector3(bx, bh * 0.5, bz), Vector3(bw, bh, bd), wall_col, 0.10)
+				mb.add_gable_roof(Vector3(bx, bh, bz), Vector3(bw + 0.38, rng.randf_range(0.75, 1.00), bd + 0.38), roof_col, bw >= bd, trim_col, true, wall_col)
+				mb.add_window_grid(Vector3(bx, 0.0, bz), Vector3(bw, bh, bd), 1, 1.40, 0.64, 0.74, 0.52, 0.36, glass_col, trim_col)
+				mb.add_front_door(Vector3(bx - side * (bw * 0.16), 0.02, bz - bd * 0.5), Vector3(0.0, 0.0, -1.0), 0.62, 1.20, door_col, glass_col, trim_col)
+
+				if rng.randf() < 0.75:
+					var wing_w := bw * 0.48
+					var wing_d := bd * 0.52
+					var wx := bx + side * (bw * 0.36)
+					var wz := bz + bd * 0.22
+					mb.add_box(Vector3(wx, bh * 0.45, wz), Vector3(wing_w, bh * 0.9, wing_d), wall_col.darkened(0.03), 0.10)
+					mb.add_gable_roof(Vector3(wx, bh * 0.9, wz), Vector3(wing_w + 0.30, 0.68, wing_d + 0.30), roof_col.darkened(0.04), false, trim_col, false, wall_col)
+					mb.add_window_grid(Vector3(wx, 0.0, wz), Vector3(wing_w, bh * 0.9, wing_d), 1, 1.30, 0.56, 0.66, 0.46, 0.32, glass_col, trim_col)
+
+				var patio_z := bz + bd * 0.5 + 0.75
+				if patio_z + 0.65 <= b_off.y + hd - 0.3:
+					mb.add_flat_quad(Vector2(bx - side * (bw * 0.12), patio_z), Vector2(bw * 0.52, 1.2), 0.021, _abandoned_tint(Color(0.82, 0.80, 0.75), is_abandoned, 0.22))
+
+				local_trees.append(Vector3(b_off.x + side * (hw * 0.55), 0.0, b_off.y + hd * 0.52))
+				if rng.randf() < 0.6:
+					local_trees.append(Vector3(b_off.x - side * (hw * 0.52), 0.0, b_off.y + hd * 0.58))
 		else:
-			# Suburban L-Wing Home + Backyard Patio
-			var drive_x := b_off.x + side * (hw * 0.48)
-			var drive_len := d * 0.46
-			_add_flat_quad(st, Vector2(drive_x, b_off.y - hd + drive_len * 0.5), Vector2(1.45, drive_len), 0.02, drive_col)
-			if rng.randf() < 0.50 and not is_abandoned:
-				var car_col: Color = CAR_COLORS[rng.randi_range(0, CAR_COLORS.size() - 1)]
-				_add_box(st, Vector3(drive_x, 0.28, b_off.y - hd + drive_len * 0.52), Vector3(0.85, 0.48, 1.5), car_col)
-
-			var bw := w * rng.randf_range(0.56, 0.68)
-			var bd := d * rng.randf_range(0.45, 0.54)
-			var bh := rng.randf_range(1.6, 2.15)
-			var bx := b_off.x - side * (w * 0.10)
-			var bz := b_off.y - hd * 0.08
-			_add_box(st, Vector3(bx, bh * 0.5, bz), Vector3(bw, bh, bd), wall_col)
-			_add_gable_roof(st, Vector3(bx, bh, bz), Vector3(bw + 0.28, rng.randf_range(0.7, 0.95), bd + 0.28), roof_col, bw >= bd)
-
-			if rng.randf() < 0.75:
-				var wing_w := bw * 0.48
-				var wing_d := bd * 0.52
-				var wx := bx + side * (bw * 0.36)
-				var wz := bz + bd * 0.22
-				_add_box(st, Vector3(wx, bh * 0.45, wz), Vector3(wing_w, bh * 0.9, wing_d), wall_col.darkened(0.03))
-				_add_gable_roof(st, Vector3(wx, bh * 0.9, wz), Vector3(wing_w + 0.2, 0.65, wing_d + 0.2), roof_col.darkened(0.04), false)
-
-			var patio_z := bz + bd * 0.5 + 0.75
-			if patio_z + 0.65 <= b_off.y + hd - 0.3:
-				_add_flat_quad(st, Vector2(bx - side * (bw * 0.12), patio_z), Vector2(bw * 0.52, 1.2), 0.021, _abandoned_tint(Color(0.80, 0.78, 0.73), is_abandoned, 0.22))
-
-			local_trees.append(Vector3(b_off.x + side * (hw * 0.55), 0.0, b_off.y + hd * 0.52))
-			if rng.randf() < 0.6:
-				local_trees.append(Vector3(b_off.x - side * (hw * 0.52), 0.0, b_off.y + hd * 0.58))
-	else:
-		if tier_level >= 3 and style_roll >= 0.35:
-			# Tier 3: Mid-Rise Urban Apartment Block with Rooftop Terrace
-			var apt_w := w * 0.80
-			var apt_d := d * 0.48
-			var apt_h := rng.randf_range(4.2, 5.2)
-			var apt_z := b_off.y - hd * 0.02
-			var brick_col := _abandoned_tint(Color(0.76, 0.46, 0.36) if rng.randf() < 0.5 else Color(0.88, 0.85, 0.79), is_abandoned, 0.26)
-			var trim_col := _abandoned_tint(Color(0.30, 0.33, 0.37), is_abandoned, 0.22)
-
-			_add_flat_roof_box(st, Vector3(b_off.x, 0.0, apt_z), Vector3(apt_w, apt_h, apt_d), brick_col, trim_col)
-			_add_horizontal_bands(st, Vector3(b_off.x, 0.0, apt_z), Vector3(apt_w, apt_h, apt_d), _abandoned_tint(Color(0.92, 0.91, 0.88), is_abandoned, 0.30), 2)
-
-			# Front glass lobby canopy & walkway
-			var lobby_w := minf(2.8, apt_w * 0.32)
-			_add_storefront_awning(st, Vector3(b_off.x, 1.55, apt_z - apt_d * 0.5), lobby_w, 0.95, -1.0, trim_col)
-			var walk_len := (apt_z - apt_d * 0.5) - (b_off.y - hd)
-			if walk_len > 0.3:
-				_add_flat_quad(st, Vector2(b_off.x, b_off.y - hd + walk_len * 0.5), Vector2(lobby_w * 0.72, walk_len), 0.021, drive_col)
-
-			# Rooftop penthouse / stairwell & garden terrace
-			var ph_w := apt_w * 0.32
-			var ph_d := apt_d * 0.48
-			_add_flat_roof_box(st, Vector3(b_off.x - apt_w * 0.22, apt_h, apt_z), Vector3(ph_w, 1.15, ph_d), brick_col.lightened(0.06), trim_col)
-			var roof_garden_col := Color(0.36, 0.35, 0.21) if is_abandoned else Color(0.32, 0.56, 0.24)
-			_add_flat_quad(st, Vector2(b_off.x + apt_w * 0.18, apt_z), Vector2(apt_w * 0.36, apt_d * 0.62), apt_h + 0.03, roof_garden_col)
-
-			local_trees.append(Vector3(b_off.x - hw * 0.68, 0.0, b_off.y + hd * 0.56))
-			local_trees.append(Vector3(b_off.x, 0.0, b_off.y + hd * 0.62))
-			local_trees.append(Vector3(b_off.x + hw * 0.68, 0.0, b_off.y + hd * 0.56))
-		elif style_roll < 0.45 and w >= 10.5:
-			# Attached Townhouse Row
-			var unit_count := clampi(merge_count + (1 if w >= 15.0 else 0), 2, 4)
-			var total_w := w * 0.84
-			var unit_w := total_w / float(unit_count)
-			var bd := d * 0.48
-			var bz := b_off.y - hd * 0.04
-
-			for u in range(unit_count):
-				var ux := b_off.x - total_w * 0.5 + unit_w * 0.5 + float(u) * unit_w
-				var uh := rng.randf_range(2.1, 2.65)
-				var u_wall: Color = _abandoned_tint(RES_WALLS[(u + rng.randi()) % RES_WALLS.size()], is_abandoned, 0.26)
-				var u_roof: Color = _abandoned_tint(RES_ROOFS[(u + rng.randi()) % RES_ROOFS.size()], is_abandoned, 0.30)
-				_add_box(st, Vector3(ux, uh * 0.5, bz), Vector3(unit_w - 0.06, uh, bd), u_wall)
-				_add_gable_roof(st, Vector3(ux, uh, bz), Vector3(unit_w + 0.12, 0.75, bd + 0.24), u_roof, false)
-
-				var walk_len := (bz - bd * 0.5) - (b_off.y - hd)
-				if walk_len > 0.4:
-					_add_flat_quad(st, Vector2(ux, b_off.y - hd + walk_len * 0.5), Vector2(0.85, walk_len), 0.021, drive_col)
-				_add_box(st, Vector3(ux, 0.12, bz - bd * 0.5 - 0.35), Vector3(1.15, 0.24, 0.7), _abandoned_tint(Color(0.82, 0.80, 0.75), is_abandoned, 0.22))
-
-			local_trees.append(Vector3(b_off.x - hw * 0.65, 0.0, b_off.y + hd * 0.56))
-			local_trees.append(Vector3(b_off.x, 0.0, b_off.y + hd * 0.60))
-			local_trees.append(Vector3(b_off.x + hw * 0.65, 0.0, b_off.y + hd * 0.56))
-		else:
-			# Courtyard Estate Manor with Backyard Pool
-			var bw := w * 0.76
-			var bd := d * 0.42
-			var bh := rng.randf_range(2.2, 2.75)
-			var bz := b_off.y - hd * 0.14
-			_add_box(st, Vector3(b_off.x, bh * 0.5, bz), Vector3(bw, bh, bd), wall_col)
-			_add_hip_roof(st, Vector3(b_off.x, bh, bz), Vector3(bw + 0.35, 1.0, bd + 0.35), roof_col)
-
-			var wing_w := bw * 0.26
-			var wing_d := bd * 0.42
+			# Downgraded 2x Tier 1: Double-Lot Ranch Duplex / Twin Cottages
+			var unit_w := w * 0.38
+			var bd := d * 0.44
+			var bh := rng.randf_range(1.75, 2.15)
+			var bz := b_off.y - hd * 0.06
+			mb.add_flat_quad(Vector2(b_off.x, b_off.y - hd + d * 0.22), Vector2(minf(2.6, w * 0.18), d * 0.42), 0.02, drive_col)
 			for s: float in [-1.0, 1.0]:
-				var wx := b_off.x + s * (bw * 0.34)
-				var wz := bz - bd * 0.35
-				_add_box(st, Vector3(wx, bh * 0.42, wz), Vector3(wing_w, bh * 0.84, wing_d), wall_col.darkened(0.04))
-				_add_gable_roof(st, Vector3(wx, bh * 0.84, wz), Vector3(wing_w + 0.2, 0.7, wing_d + 0.2), roof_col.darkened(0.03), false)
+				var ux := b_off.x + s * (w * 0.24)
+				var u_wall := wall_col if s < 0.0 else wall_col.darkened(0.03)
+				mb.add_box(Vector3(ux, bh * 0.5, bz), Vector3(unit_w, bh, bd), u_wall, 0.10)
+				mb.add_gable_roof(Vector3(ux, bh, bz), Vector3(unit_w + 0.34, 0.82, bd + 0.34), roof_col, true, trim_col, s < 0.0, u_wall)
+				mb.add_window_grid(Vector3(ux, 0.0, bz), Vector3(unit_w, bh, bd), 1, 1.35, 0.60, 0.72, 0.50, 0.34, glass_col, trim_col)
+				mb.add_front_door(Vector3(ux, 0.02, bz - bd * 0.5), Vector3(0.0, 0.0, -1.0), 0.60, 1.18, door_col, glass_col, trim_col)
+			local_trees.append(Vector3(b_off.x - hw * 0.62, 0.0, b_off.y + hd * 0.54))
+			local_trees.append(Vector3(b_off.x + hw * 0.62, 0.0, b_off.y + hd * 0.54))
 
-			_add_flat_quad(st, Vector2(b_off.x, b_off.y - hd + d * 0.20), Vector2(bw * 0.28, d * 0.38), 0.02, drive_col)
+	elif tier == 2:
+		# === TIER 2: TOWNHOUSES & MANORS ===
+		if merge_count == 1:
+			var side := -1.0 if rng.randf() < 0.5 else 1.0
+			if style_roll < 0.52:
+				# 2-Story Narrow Brownstone / Rowhouse
+				var bw := w * 0.72
+				var bd := d * 0.50
+				var bh := rng.randf_range(3.55, 4.05)
+				var bz := b_off.y - hd * 0.04
+				var brick_col := _abandoned_tint(Color(0.79, 0.49, 0.38) if rng.randf() < 0.55 else wall_col, is_abandoned, 0.26)
+				mb.add_box(Vector3(b_off.x, bh * 0.5, bz), Vector3(bw, bh, bd), brick_col, 0.10)
+				# Mid-floor stone cornice stringcourse
+				mb.add_box(Vector3(b_off.x, bh * 0.50, bz), Vector3(bw + 0.14, 0.14, bd + 0.14), trim_col, 0.06, ArchMeshBuilder.SurfaceKind.OPAQUE, true)
+				mb.add_window_grid(Vector3(b_off.x, 0.0, bz), Vector3(bw, bh, bd), 2, 1.30, 0.62, 0.82, 0.52, 0.38, glass_col, trim_col, true)
+				mb.add_gable_roof(Vector3(b_off.x, bh, bz), Vector3(bw + 0.36, 0.94, bd + 0.36), slate_col, false, trim_col, true, brick_col)
 
-			var house_rear := bz + bd * 0.5
-			var rear_avail := (b_off.y + hd - 0.35) - (house_rear + 0.35)
-			if rear_avail >= 2.2:
-				var pool_w := clampf(bw * 0.46, 3.0, 4.8)
-				var pool_d := clampf(rear_avail * 0.70, 2.0, 3.0)
-				_add_swimming_pool(st, Vector2(b_off.x, house_rear + 0.35 + pool_d * 0.5), Vector2(pool_w, pool_d), is_abandoned)
+				# Stone stoop, framed door & entry walk
+				var stoop_z := bz - bd * 0.5 - 0.42
+				mb.add_box(Vector3(b_off.x, 0.18, stoop_z), Vector3(minf(2.0, bw * 0.44), 0.36, 0.84), trim_col.darkened(0.08), 0.08)
+				mb.add_front_door(Vector3(b_off.x, 0.36, bz - bd * 0.5), Vector3(0.0, 0.0, -1.0), 0.68, 1.24, door_col, glass_col, trim_col)
+				if bw >= 3.8:
+					for ws: float in [-1.0, 1.0]:
+						mb.add_framed_window(Vector3(b_off.x + ws * (bw * 0.33), 1.05, bz - bd * 0.5), Vector3(1.0, 0.0, 0.0), Vector3(0.0, 0.0, -1.0), 0.58, 0.78, glass_col, trim_col, trim_col.darkened(0.12))
+				var walk_len := (stoop_z - 0.42) - (b_off.y - hd)
+				if walk_len > 0.3:
+					mb.add_flat_quad(Vector2(b_off.x, b_off.y - hd + walk_len * 0.5), Vector2(1.1, walk_len), 0.021, drive_col)
 
-			local_trees.append(Vector3(b_off.x - hw * 0.68, 0.0, b_off.y + hd * 0.56))
-			local_trees.append(Vector3(b_off.x + hw * 0.68, 0.0, b_off.y + hd * 0.56))
+				local_trees.append(Vector3(b_off.x - hw * 0.54, 0.0, b_off.y + hd * 0.56))
+				local_trees.append(Vector3(b_off.x + hw * 0.54, 0.0, b_off.y + hd * 0.56))
+			else:
+				# 2-Story Suburban Colonial w/ Attached Garage, Framed Windows & Front Portico
+				var drive_w := minf(1.85, w * 0.26)
+				var drive_x := b_off.x + side * (hw - drive_w * 0.5 - 0.24)
+				var drive_len := d * 0.46
+				mb.add_flat_quad(Vector2(drive_x, b_off.y - hd + drive_len * 0.5), Vector2(drive_w, drive_len), 0.02, drive_col)
+				if rng.randf() < 0.60 and not is_abandoned:
+					var car_col: Color = CAR_COLORS[rng.randi_range(0, CAR_COLORS.size() - 1)]
+					_mb_parked_car(mb, Vector2(drive_x, b_off.y - hd + drive_len * 0.52), 1.48, 0.84, car_col, true)
+
+				var bw := w * 0.64
+				var bd := d * 0.46
+				var bh := rng.randf_range(3.35, 3.85)
+				var bx := b_off.x - side * (w * 0.11)
+				var bz := b_off.y - hd * 0.06
+				mb.add_box(Vector3(bx, bh * 0.5, bz), Vector3(bw, bh, bd), wall_col, 0.10)
+				mb.add_box(Vector3(bx, bh * 0.50, bz), Vector3(bw + 0.14, 0.13, bd + 0.14), trim_col, 0.06, ArchMeshBuilder.SurfaceKind.OPAQUE, true)
+				mb.add_window_grid(Vector3(bx, 0.0, bz), Vector3(bw, bh, bd), 2, 1.32, 0.60, 0.78, 0.48, 0.36, glass_col, trim_col, true)
+				mb.add_hip_roof(Vector3(bx, bh, bz), Vector3(bw + 0.40, 1.00, bd + 0.40), roof_col, trim_col, true)
+
+				# 1-story side garage w/ panelled garage door
+				var gar_w := maxf(1.5, bw * 0.44)
+				var gar_d := bd * 0.62
+				var gx := bx + side * (bw * 0.42)
+				var gz := bz + bd * 0.08
+				mb.add_box(Vector3(gx, 0.95, gz), Vector3(gar_w, 1.90, gar_d), wall_col.darkened(0.04), 0.10)
+				mb.add_gable_roof(Vector3(gx, 1.90, gz), Vector3(gar_w + 0.28, 0.62, gar_d + 0.28), roof_col.darkened(0.05), false, trim_col, false, wall_col)
+				mb.add_garage_door(Vector3(gx, 0.02, gz - gar_d * 0.5), Vector3(0.0, 0.0, -1.0), minf(1.30, gar_w * 0.70), 1.24, trim_col.darkened(0.08), trim_col)
+
+				# Covered front portico + entry door
+				var porch_z := bz - bd * 0.5 - 0.45
+				mb.add_front_door(Vector3(bx, 0.02, bz - bd * 0.5), Vector3(0.0, 0.0, -1.0), 0.64, 1.24, door_col, glass_col, trim_col)
+				mb.add_box(Vector3(bx, 1.65, porch_z), Vector3(bw * 0.52, 0.16, 0.88), roof_col.darkened(0.06), 0.08, ArchMeshBuilder.SurfaceKind.OPAQUE, true)
+				for ps: float in [-1.0, 1.0]:
+					mb.add_box(Vector3(bx + ps * (bw * 0.22), 0.82, porch_z - 0.32), Vector3(0.11, 1.64, 0.11), trim_col, 0.06)
+
+				local_trees.append(Vector3(b_off.x + side * (hw * 0.52), 0.0, b_off.y + hd * 0.56))
+				local_trees.append(Vector3(b_off.x - side * (hw * 0.52), 0.0, b_off.y + hd * 0.58))
+		else:
+			if style_roll < 0.48 and w >= 10.0:
+				# Attached 2-Story Townhouse Row
+				var unit_count := clampi(merge_count + (1 if w >= 14.0 else 0), 2, 4)
+				var total_w := w * 0.86
+				var unit_w := total_w / float(unit_count)
+				var bd := d * 0.50
+				var bz := b_off.y - hd * 0.04
+
+				for u in range(unit_count):
+					var ux := b_off.x - total_w * 0.5 + unit_w * 0.5 + float(u) * unit_w
+					var uh := rng.randf_range(3.35, 3.90)
+					var u_wall: Color = _abandoned_tint(RES_WALLS[(u + rng.randi()) % RES_WALLS.size()], is_abandoned, 0.26)
+					var u_roof: Color = _abandoned_tint(RES_ROOFS[(u + rng.randi()) % RES_ROOFS.size()], is_abandoned, 0.30)
+					mb.add_box(Vector3(ux, uh * 0.5, bz), Vector3(unit_w - 0.06, uh, bd), u_wall, 0.10)
+					mb.add_window_grid(Vector3(ux, 0.0, bz), Vector3(unit_w - 0.06, uh, bd), 2, 1.25, 0.58, 0.78, 0.50, 0.36, glass_col, trim_col, true, 3)
+					mb.add_gable_roof(Vector3(ux, uh, bz), Vector3(unit_w + 0.14, 0.88, bd + 0.32), u_roof, false, trim_col, u % 2 == 0, u_wall)
+					mb.add_front_door(Vector3(ux, 0.30, bz - bd * 0.5), Vector3(0.0, 0.0, -1.0), minf(0.62, unit_w * 0.26), 1.18, door_col, glass_col, trim_col)
+
+					var walk_len := (bz - bd * 0.5) - (b_off.y - hd)
+					if walk_len > 0.4:
+						mb.add_flat_quad(Vector2(ux, b_off.y - hd + walk_len * 0.5), Vector2(0.85, walk_len), 0.021, drive_col)
+					mb.add_box(Vector3(ux, 0.15, bz - bd * 0.5 - 0.35), Vector3(minf(1.25, unit_w * 0.55), 0.30, 0.70), trim_col.darkened(0.08), 0.08)
+
+				local_trees.append(Vector3(b_off.x - hw * 0.66, 0.0, b_off.y + hd * 0.56))
+				local_trees.append(Vector3(b_off.x, 0.0, b_off.y + hd * 0.60))
+				local_trees.append(Vector3(b_off.x + hw * 0.66, 0.0, b_off.y + hd * 0.56))
+			else:
+				# 2-Story Courtyard Estate Manor with Backyard Pool
+				var bw := w * 0.78
+				var bd := d * 0.44
+				var bh := rng.randf_range(3.35, 3.95)
+				var bz := b_off.y - hd * 0.12
+				mb.add_box(Vector3(b_off.x, bh * 0.5, bz), Vector3(bw, bh, bd), wall_col, 0.10)
+				mb.add_box(Vector3(b_off.x, bh * 0.50, bz), Vector3(bw + 0.14, 0.14, bd + 0.14), trim_col, 0.06, ArchMeshBuilder.SurfaceKind.OPAQUE, true)
+				mb.add_window_grid(Vector3(b_off.x, 0.0, bz), Vector3(bw, bh, bd), 2, 1.38, 0.64, 0.80, 0.52, 0.36, glass_col, trim_col)
+				mb.add_front_door(Vector3(b_off.x, 0.02, bz - bd * 0.5), Vector3(0.0, 0.0, -1.0), 0.78, 1.32, door_col, glass_col, trim_col)
+				mb.add_hip_roof(Vector3(b_off.x, bh, bz), Vector3(bw + 0.42, 1.08, bd + 0.42), roof_col, trim_col, true)
+
+				var wing_w := bw * 0.26
+				var wing_d := bd * 0.44
+				for s: float in [-1.0, 1.0]:
+					var wx := b_off.x + s * (bw * 0.34)
+					var wz := bz - bd * 0.35
+					mb.add_box(Vector3(wx, bh * 0.44, wz), Vector3(wing_w, bh * 0.88, wing_d), wall_col.darkened(0.04), 0.10)
+					mb.add_window_grid(Vector3(wx, 0.0, wz), Vector3(wing_w, bh * 0.88, wing_d), 2, 1.25, 0.56, 0.72, 0.44, 0.32, glass_col, trim_col)
+					mb.add_gable_roof(Vector3(wx, bh * 0.88, wz), Vector3(wing_w + 0.28, 0.78, wing_d + 0.28), roof_col.darkened(0.03), false, trim_col, false, wall_col)
+
+				mb.add_flat_quad(Vector2(b_off.x, b_off.y - hd + d * 0.20), Vector2(bw * 0.28, d * 0.38), 0.02, drive_col)
+
+				var house_rear := bz + bd * 0.5
+				var rear_avail := (b_off.y + hd - 0.35) - (house_rear + 0.35)
+				if rear_avail >= 2.2:
+					var pool_w := clampf(bw * 0.46, 3.0, 4.8)
+					var pool_d := clampf(rear_avail * 0.70, 2.0, 3.0)
+					_mb_swimming_pool(mb, Vector2(b_off.x, house_rear + 0.35 + pool_d * 0.5), Vector2(pool_w, pool_d), is_abandoned)
+
+				local_trees.append(Vector3(b_off.x - hw * 0.68, 0.0, b_off.y + hd * 0.56))
+				local_trees.append(Vector3(b_off.x + hw * 0.68, 0.0, b_off.y + hd * 0.56))
+
+	else:
+		# === TIER 3: URBAN APARTMENTS ===
+		var brick_col := _abandoned_tint(Color(0.84, 0.76, 0.66) if rng.randf() < 0.5 else Color(0.92, 0.88, 0.80), is_abandoned, 0.26)
+		var roof_garden_col := Color(0.36, 0.35, 0.21) if is_abandoned else Color(0.38, 0.60, 0.26)
+		var roof_deck_col := _abandoned_tint(Color(0.72, 0.71, 0.68), is_abandoned, 0.22)
+		if merge_count == 1:
+			if style_roll < 0.52:
+				# 4-Story Walk-Up Apartment w/ Terracotta Retail Plinth, Framed Windows & Glass Balconies
+				var apt_w := w * 0.78
+				var apt_d := d * 0.58
+				var plinth_h := 1.75
+				var upper_h := rng.randf_range(4.3, 5.1)
+				var apt_h := plinth_h + upper_h
+				var apt_z := b_off.y + hd * 0.06
+
+				mb.add_retail_plinth(Vector3(b_off.x, 0.0, apt_z), Vector3(apt_w + 0.10, plinth_h, apt_d + 0.10), plinth_col, trim_col, glass_col, slate_col, false, is_abandoned)
+				mb.add_parapet_box(Vector3(b_off.x, plinth_h, apt_z), Vector3(apt_w, upper_h, apt_d), brick_col, roof_deck_col, trim_col, 0.28, 0.22, 0.08)
+				mb.add_window_grid(Vector3(b_off.x, plinth_h, apt_z), Vector3(apt_w, upper_h, apt_d), 3, 1.32, 0.66, 0.82, 0.34, 0.34, glass_col, trim_col)
+
+				# Detailed glass-railed front balcony stack
+				mb.add_balcony_stack(b_off.x, apt_z - apt_d * 0.5, -1.0, minf(2.6, apt_w * 0.40), plinth_h + 0.20, upper_h / 3.0, 2, trim_col, glass_col, glass_col)
+				var walk_len := (apt_z - apt_d * 0.5) - (b_off.y - hd)
+				if walk_len > 0.3:
+					mb.add_flat_quad(Vector2(b_off.x, b_off.y - hd + walk_len * 0.5), Vector2(maxf(1.5, apt_w * 0.36), walk_len), 0.021, drive_col)
+
+				# Rooftop stairwell bulkhead & green terrace patch
+				_mb_rooftop_penthouse(mb, Vector3(b_off.x - apt_w * 0.18, apt_h, apt_z + apt_d * 0.06), Vector3(apt_w * 0.34, 1.10, apt_d * 0.44), brick_col.lightened(0.05), roof_deck_col, glass_col)
+				mb.add_flat_quad(Vector2(b_off.x + apt_w * 0.20, apt_z), Vector2(apt_w * 0.32, apt_d * 0.52), apt_h + 0.03, roof_garden_col)
+
+				local_trees.append(Vector3(b_off.x - hw * 0.62, 0.0, b_off.y + hd * 0.62))
+				local_trees.append(Vector3(b_off.x + hw * 0.62, 0.0, b_off.y + hd * 0.62))
+			else:
+				# Modern Boutique Condo Tower w/ Glossy Glass Windows & Recessed Penthouse
+				var apt_w := w * 0.78
+				var apt_d := d * 0.56
+				var plinth_h := 1.85
+				var upper_h := rng.randf_range(4.6, 5.6)
+				var apt_h := plinth_h + upper_h
+				var apt_z := b_off.y + hd * 0.08
+				var stucco_col := _abandoned_tint(Color(0.93, 0.91, 0.87), is_abandoned, 0.26)
+				var accent_col := _abandoned_tint(Color(0.32, 0.50, 0.66), is_abandoned, 0.30)
+
+				var plaza_d := maxf(1.4, (apt_z - apt_d * 0.5) - (b_off.y - hd) - 0.15)
+				_mb_urban_plaza(mb, Vector2(b_off.x, b_off.y - hd + plaza_d * 0.5 + 0.1), Vector2(w - 0.8, plaza_d), 0.020, is_abandoned)
+
+				mb.add_retail_plinth(Vector3(b_off.x, 0.0, apt_z), Vector3(apt_w + 0.12, plinth_h, apt_d + 0.12), accent_col.darkened(0.08), trim_col, glass_col, accent_col, true, is_abandoned)
+				mb.add_parapet_box(Vector3(b_off.x, plinth_h, apt_z), Vector3(apt_w, upper_h, apt_d), stucco_col, roof_deck_col, trim_col, 0.28, 0.22, 0.08)
+				mb.add_window_grid(Vector3(b_off.x, plinth_h, apt_z), Vector3(apt_w, upper_h, apt_d), 3, 1.35, 0.72, 0.88, 0.34, 0.34, glass_col, trim_col)
+				mb.add_balcony_stack(b_off.x, apt_z - apt_d * 0.5, -1.0, minf(2.8, apt_w * 0.44), plinth_h + 0.22, upper_h / 3.0, 3, trim_col, glass_col, glass_col)
+
+				# Stepped penthouse floor + rooftop terrace
+				var ph_w := apt_w * 0.64
+				var ph_d := apt_d * 0.62
+				_mb_rooftop_penthouse(mb, Vector3(b_off.x, apt_h, apt_z + apt_d * 0.05), Vector3(ph_w, 1.25, ph_d), stucco_col.lightened(0.03), accent_col, glass_col.lightened(0.08))
+				mb.add_flat_quad(Vector2(b_off.x, apt_z - apt_d * 0.30), Vector2(apt_w * 0.68, apt_d * 0.22), apt_h + 0.03, roof_garden_col)
+
+				local_trees.append(Vector3(b_off.x - hw * 0.62, 0.0, b_off.y + hd * 0.62))
+				local_trees.append(Vector3(b_off.x + hw * 0.62, 0.0, b_off.y + hd * 0.62))
+		else:
+			if style_roll < 0.52:
+				# Mid-Rise L-Shaped / Stepped Urban Apartment Block (Reference Hero Archetype)
+				var apt_w := w * 0.86
+				var apt_d := d * 0.54
+				var plinth_h := 1.85
+				var upper_h := rng.randf_range(5.0, 6.2)
+				var apt_h := plinth_h + upper_h
+				var apt_z := b_off.y + hd * 0.06
+				var terracotta_trim := _abandoned_tint(Color(0.80, 0.46, 0.34), is_abandoned, 0.26)
+
+				var plaza_d := maxf(1.4, (apt_z - apt_d * 0.5) - (b_off.y - hd) - 0.15)
+				_mb_urban_plaza(mb, Vector2(b_off.x, b_off.y - hd + plaza_d * 0.5 + 0.1), Vector2(w - 1.0, plaza_d), 0.020, is_abandoned)
+
+				# Warm terracotta retail plinth + upper cream residential slab w/ terracotta parapet crown
+				mb.add_retail_plinth(Vector3(b_off.x, 0.0, apt_z), Vector3(apt_w + 0.14, plinth_h, apt_d + 0.14), plinth_col, trim_col, glass_col, terracotta_trim, false, is_abandoned)
+				mb.add_parapet_box(Vector3(b_off.x, plinth_h, apt_z), Vector3(apt_w, upper_h, apt_d), brick_col, roof_deck_col, terracotta_trim, 0.34, 0.24, 0.08)
+				mb.add_window_grid(Vector3(b_off.x, plinth_h, apt_z), Vector3(apt_w, upper_h, apt_d), 4, 1.38, 0.68, 0.82, 0.34, 0.34, glass_col, trim_col)
+
+				# Twin stacked glass-railed balcony columns flanking center bay
+				for s: float in [-1.0, 1.0]:
+					mb.add_balcony_stack(b_off.x + s * (apt_w * 0.28), apt_z - apt_d * 0.5, -1.0, minf(3.0, apt_w * 0.24), plinth_h + 0.22, upper_h / 4.0, 3, trim_col, glass_col, glass_col)
+
+				# Rooftop penthouse & garden terrace
+				_mb_rooftop_penthouse(mb, Vector3(b_off.x - apt_w * 0.22, apt_h, apt_z), Vector3(apt_w * 0.34, 1.35, apt_d * 0.52), terracotta_trim.lightened(0.08), roof_deck_col, glass_col)
+				mb.add_flat_quad(Vector2(b_off.x + apt_w * 0.18, apt_z), Vector2(apt_w * 0.36, apt_d * 0.60), apt_h + 0.03, roof_garden_col)
+
+				local_trees.append(Vector3(b_off.x - hw * 0.68, 0.0, b_off.y + hd * 0.58))
+				local_trees.append(Vector3(b_off.x, 0.0, b_off.y + hd * 0.62))
+				local_trees.append(Vector3(b_off.x + hw * 0.68, 0.0, b_off.y + hd * 0.58))
+			else:
+				# U-Shaped Courtyard Condo Complex w/ Glossy Sky-Lounge Bridge
+				var main_w := w * 0.86
+				var main_d := d * 0.36
+				var plinth_h := 1.75
+				var main_upper_h := rng.randf_range(4.8, 5.8)
+				var main_h := plinth_h + main_upper_h
+				var main_z := b_off.y + hd - main_d * 0.5 - 0.55
+				var stucco_col := _abandoned_tint(Color(0.92, 0.89, 0.83), is_abandoned, 0.26)
+
+				var wing_w := main_w * 0.28
+				var wing_d := d * 0.30
+				var wing_upper_h := main_upper_h * 0.82
+				var wing_h := plinth_h + wing_upper_h
+				var wing_z := main_z - main_d * 0.5 - wing_d * 0.5 + 0.08
+
+				# Paved central entry courtyard
+				var court_w := maxf(2.4, main_w - wing_w * 2.0 - 0.3)
+				var court_d := maxf(1.8, (main_z - main_d * 0.5) - (b_off.y - hd) - 0.15)
+				_mb_urban_plaza(mb, Vector2(b_off.x, b_off.y - hd + court_d * 0.5 + 0.1), Vector2(court_w, court_d), 0.020, is_abandoned)
+
+				# Rear main slab w/ retail/lobby plinth & framed window grid
+				mb.add_retail_plinth(Vector3(b_off.x, 0.0, main_z), Vector3(main_w + 0.10, plinth_h, main_d + 0.10), plinth_col, trim_col, glass_col, slate_col, false, is_abandoned)
+				mb.add_parapet_box(Vector3(b_off.x, plinth_h, main_z), Vector3(main_w, main_upper_h, main_d), stucco_col, roof_deck_col, trim_col, 0.30, 0.22, 0.08)
+				mb.add_window_grid(Vector3(b_off.x, plinth_h, main_z), Vector3(main_w, main_upper_h, main_d), 3, 1.38, 0.68, 0.82, 0.34, 0.34, glass_col, trim_col)
+
+				# Twin forward wings
+				for s: float in [-1.0, 1.0]:
+					var wx := b_off.x + s * (main_w * 0.5 - wing_w * 0.5)
+					mb.add_retail_plinth(Vector3(wx, 0.0, wing_z), Vector3(wing_w + 0.08, plinth_h, wing_d + 0.08), plinth_col, trim_col, glass_col, slate_col, false, is_abandoned)
+					mb.add_parapet_box(Vector3(wx, plinth_h, wing_z), Vector3(wing_w, wing_upper_h, wing_d), stucco_col.darkened(0.03), roof_deck_col, trim_col, 0.28, 0.20, 0.08)
+					mb.add_window_grid(Vector3(wx, plinth_h, wing_z), Vector3(wing_w, wing_upper_h, wing_d), 3, 1.30, 0.62, 0.76, 0.30, 0.30, glass_col, trim_col)
+
+				# Elevated glossy glass sky-lounge bridge connecting the wings
+				var bridge_w := main_w - wing_w * 2.0 + 0.25
+				var br_y := wing_h * 0.60
+				mb.add_curtain_wall_tier(Vector3(b_off.x, br_y, wing_z), Vector3(bridge_w, 1.45, minf(1.9, wing_d * 0.58)), glass_col.lightened(0.10), trim_col, 1, 1.15, 0.18, 0, true)
+
+				# Rooftop penthouse & garden terraces
+				_mb_rooftop_penthouse(mb, Vector3(b_off.x, main_h, main_z), Vector3(main_w * 0.34, 1.25, main_d * 0.64), stucco_col.lightened(0.04), roof_deck_col, glass_col)
+				mb.add_flat_quad(Vector2(b_off.x - main_w * 0.30, main_z), Vector2(main_w * 0.20, main_d * 0.60), main_h + 0.03, roof_garden_col)
+				mb.add_flat_quad(Vector2(b_off.x + main_w * 0.30, main_z), Vector2(main_w * 0.20, main_d * 0.60), main_h + 0.03, roof_garden_col)
+
+				local_trees.append(Vector3(b_off.x - hw * 0.72, 0.0, b_off.y - hd + 1.0))
+				local_trees.append(Vector3(b_off.x + hw * 0.72, 0.0, b_off.y - hd + 1.0))
 
 
 # --- COMMERCIAL ---
 static func _build_commercial(
-	st: SurfaceTool,
+	mb: ArchMeshBuilder,
 	size: Vector2,
 	merge_count: int,
 	rng: RandomNumberGenerator,
@@ -389,230 +594,463 @@ static func _build_commercial(
 	tier_level: int = 1,
 	is_abandoned: bool = false
 ) -> void:
-	var w := size.x
-	var d := size.y
+	# RNG draw #1 MUST remain style_roll for BuildingManager._pick_suitability_biased_seed()
+	var style_roll := rng.randf()
+	var tier := clampi(tier_level, 1, 4)
+	var w := maxf(4.0, size.x)
+	var d := maxf(4.0, size.y)
 	var hw := w * 0.5
 	var hd := d * 0.5
 
-	var style_roll := rng.randf()
-	var apron_col := _abandoned_tint(Color(0.76, 0.75, 0.72), is_abandoned, 0.18)
-	var lot_col := Color(0.28, 0.29, 0.32)
-	var stripe_col := _abandoned_tint(Color(0.88, 0.88, 0.86), is_abandoned, 0.25)
+	var apron_col := _abandoned_tint(Color(0.80, 0.79, 0.76), is_abandoned, 0.18)
+	var lot_col := Color(0.28, 0.30, 0.33)
+	var stripe_col := _abandoned_tint(Color(0.90, 0.90, 0.88), is_abandoned, 0.25)
 
 	if local_lot_poly.size() >= 3:
-		_add_triangulated_poly_xz(st, local_lot_poly, 0.015, apron_col)
-		_add_polygon_perimeter_fence(st, local_lot_poly, 0.14, 0.20, _abandoned_tint(Color(0.64, 0.63, 0.60), is_abandoned, 0.20), false)
+		mb.add_triangulated_poly_xz(local_lot_poly, 0.015, apron_col)
+		_mb_polygon_perimeter_fence(mb, local_lot_poly, 0.14, 0.20, _abandoned_tint(Color(0.68, 0.67, 0.64), is_abandoned, 0.20), false)
 	else:
-		_add_flat_quad(st, Vector2.ZERO, Vector2(w - 0.2, d - 0.2), 0.015, apron_col)
+		mb.add_flat_quad(Vector2.ZERO, Vector2(w - 0.2, d - 0.2), 0.015, apron_col)
 
 	var wall_col: Color = _abandoned_tint(COM_WALLS[rng.randi_range(0, COM_WALLS.size() - 1)], is_abandoned, 0.28)
 	var roof_col: Color = _abandoned_tint(COM_ROOFS[rng.randi_range(0, COM_ROOFS.size() - 1)], is_abandoned, 0.32)
 	var awning_col: Color = Color(0.42, 0.33, 0.23) if is_abandoned else AWNING_COLORS[rng.randi_range(0, AWNING_COLORS.size() - 1)]
+	var glass_col := _abandoned_tint(Color(0.28, 0.56, 0.78), is_abandoned, 0.34)
+	var sky_glass := _abandoned_tint(Color(0.32, 0.62, 0.84), is_abandoned, 0.32)
+	var dark_glass := _abandoned_tint(Color(0.22, 0.48, 0.70), is_abandoned, 0.32)
+	var mullion_col := _abandoned_tint(Color(0.92, 0.93, 0.95), is_abandoned, 0.26)
+	var roof_deck_col := _abandoned_tint(Color(0.73, 0.75, 0.78), is_abandoned, 0.24)
+	var trim_col := _abandoned_tint(Color(0.94, 0.93, 0.90), is_abandoned, 0.24)
 
-	if merge_count == 1:
-		if style_roll >= 0.70 and w >= 6.8 and d >= 7.8:
-			# L-Shaped Corner Shop
-			var side := -1.0 if rng.randf() < 0.5 else 1.0
-			var main_w := w * 0.84
-			var main_d := d * 0.36
-			var main_z := b_off.y + hd - main_d * 0.5 - 0.45
-			var bh := rng.randf_range(2.3, 3.0)
-			_add_flat_roof_box(st, Vector3(b_off.x, 0.0, main_z), Vector3(main_w, bh, main_d), wall_col, roof_col)
+	if tier == 1:
+		# === TIER 1: NEIGHBORHOOD RETAIL ===
+		if merge_count == 1:
+			if style_roll >= 0.70 and w >= 6.8 and d >= 7.8:
+				# L-Shaped Corner Shop w/ Framed Storefront Glazing & Parapet
+				var side := -1.0 if rng.randf() < 0.5 else 1.0
+				var main_w := w * 0.84
+				var main_d := d * 0.36
+				var main_z := b_off.y + hd - main_d * 0.5 - 0.45
+				var bh := rng.randf_range(2.4, 3.0)
+				mb.add_parapet_box(Vector3(b_off.x, 0.0, main_z), Vector3(main_w, bh, main_d), wall_col, roof_deck_col, trim_col, 0.26, 0.20, 0.10)
+				mb.add_window_grid(Vector3(b_off.x, 0.0, main_z), Vector3(main_w, bh, main_d), 1, 1.55, 1.05, 1.15, 0.38, 0.45, glass_col, trim_col, false, 13)
 
-			var wing_w := main_w * 0.38
-			var wing_d := d * 0.38
-			var wing_x := b_off.x + side * (main_w * 0.5 - wing_w * 0.5)
-			var wing_z := main_z - main_d * 0.5 - wing_d * 0.5 + 0.05
-			_add_flat_roof_box(st, Vector3(wing_x, 0.0, wing_z), Vector3(wing_w, bh * 0.92, wing_d), wall_col.darkened(0.03), roof_col)
-			_add_hvac_units(st, Vector3(b_off.x, bh, main_z), Vector2(main_w * 0.8, main_d * 0.7), rng, 2)
+				var wing_w := main_w * 0.38
+				var wing_d := d * 0.38
+				var wing_x := b_off.x + side * (main_w * 0.5 - wing_w * 0.5)
+				var wing_z := main_z - main_d * 0.5 - wing_d * 0.5 + 0.05
+				mb.add_parapet_box(Vector3(wing_x, 0.0, wing_z), Vector3(wing_w, bh * 0.92, wing_d), wall_col.darkened(0.03), roof_deck_col, trim_col, 0.24, 0.18, 0.10)
+				mb.add_window_grid(Vector3(wing_x, 0.0, wing_z), Vector3(wing_w, bh * 0.92, wing_d), 1, 1.45, 0.92, 1.05, 0.35, 0.40, glass_col, trim_col)
+				_mb_hvac_units(mb, Vector3(b_off.x, bh, main_z), Vector2(main_w * 0.78, main_d * 0.68), rng, 2)
 
-			var awn_w := main_w - wing_w - 0.5
-			var awn_x := b_off.x - side * (wing_w * 0.5)
-			_add_storefront_awning(st, Vector3(awn_x, 1.65, main_z - main_d * 0.5), awn_w, 0.75, -1.0, awning_col)
+				var awn_w := main_w - wing_w - 0.5
+				var awn_x := b_off.x - side * (wing_w * 0.5)
+				mb.add_storefront_awning(Vector3(awn_x, 1.72, main_z - main_d * 0.5), awn_w, 0.78, -1.0, awning_col)
 
-			var court_w := main_w - wing_w - 0.3
-			var court_d := wing_d + 0.6
-			var court_x := b_off.x - side * (wing_w * 0.5)
-			var court_z := b_off.y - hd + court_d * 0.5 + 0.2
-			_add_flat_quad(st, Vector2(court_x, court_z), Vector2(court_w, court_d), 0.02, lot_col)
-			_add_parking_row(st, Vector2(court_x, court_z), court_w - 0.6, court_d * 0.45, rng, 0.0 if is_abandoned else 0.45)
+				var court_w := main_w - wing_w - 0.3
+				var court_d := wing_d + 0.6
+				var court_x := b_off.x - side * (wing_w * 0.5)
+				var court_z := b_off.y - hd + court_d * 0.5 + 0.2
+				mb.add_flat_quad(Vector2(court_x, court_z), Vector2(court_w, court_d), 0.02, lot_col)
+				_mb_parking_row(mb, Vector2(court_x, court_z), court_w - 0.6, court_d * 0.45, rng, 0.0 if is_abandoned else 0.45)
 
-		elif style_roll < 0.36:
-			# Gable-Roof Boutique / Cafe with Side Parking & Front Patio
-			var side := -1.0 if rng.randf() < 0.5 else 1.0
-			var lot_w := maxf(2.1, w * 0.30)
-			var lot_x := b_off.x + side * (hw - lot_w * 0.5 - 0.25)
-			_add_flat_quad(st, Vector2(lot_x, b_off.y), Vector2(lot_w, d - 0.7), 0.02, lot_col)
-			for s_i in range(2):
-				var sz := b_off.y - hd * 0.35 + float(s_i) * (d * 0.42)
-				_add_flat_quad(st, Vector2(lot_x, sz), Vector2(lot_w * 0.72, 0.11), 0.023, stripe_col)
-				if rng.randf() < 0.45 and not is_abandoned:
-					var car_col: Color = CAR_COLORS[rng.randi_range(0, CAR_COLORS.size() - 1)]
-					_add_box(st, Vector3(lot_x, 0.28, sz + 0.65), Vector3(1.35, 0.48, 0.85), car_col)
+			elif style_roll < 0.36:
+				# Gable-Roof Boutique / Cafe with Side Parking, Framed Windows & Front Patio
+				var side := -1.0 if rng.randf() < 0.5 else 1.0
+				var lot_w := maxf(2.1, w * 0.30)
+				var lot_x := b_off.x + side * (hw - lot_w * 0.5 - 0.25)
+				mb.add_flat_quad(Vector2(lot_x, b_off.y), Vector2(lot_w, d - 0.7), 0.02, lot_col)
+				for s_i in range(2):
+					var sz := b_off.y - hd * 0.35 + float(s_i) * (d * 0.42)
+					mb.add_flat_quad(Vector2(lot_x, sz), Vector2(lot_w * 0.72, 0.11), 0.024, stripe_col)
+					if rng.randf() < 0.45 and not is_abandoned:
+						var car_col: Color = CAR_COLORS[rng.randi_range(0, CAR_COLORS.size() - 1)]
+						_mb_parked_car(mb, Vector2(lot_x, sz + 0.65), 1.38, 0.84, car_col, false)
 
-			var bw := w - lot_w - 0.85
-			var bd := d * 0.48
-			var bh := rng.randf_range(2.1, 2.7)
-			var bx := b_off.x - side * (lot_w * 0.5 + 0.15)
-			var bz := b_off.y + hd * 0.16
-			_add_box(st, Vector3(bx, bh * 0.5, bz), Vector3(bw, bh, bd), wall_col)
-			_add_gable_roof(st, Vector3(bx, bh, bz), Vector3(bw + 0.26, 0.85, bd + 0.26), roof_col, true)
-			_add_storefront_awning(st, Vector3(bx, 1.55, bz - bd * 0.5), bw * 0.76, 0.85, -1.0, awning_col)
+				var bw := maxf(2.2, w - lot_w - 0.85)
+				var bd := d * 0.48
+				var bh := rng.randf_range(2.2, 2.75)
+				var bx := b_off.x - side * (lot_w * 0.5 + 0.15)
+				var bz := b_off.y + hd * 0.16
+				mb.add_box(Vector3(bx, bh * 0.5, bz), Vector3(bw, bh, bd), wall_col, 0.10)
+				mb.add_gable_roof(Vector3(bx, bh, bz), Vector3(bw + 0.34, 0.88, bd + 0.34), roof_col, true, trim_col, false, wall_col)
+				mb.add_window_grid(Vector3(bx, 0.0, bz), Vector3(bw, bh, bd), 1, 1.45, 0.88, 1.02, 0.38, 0.42, glass_col, trim_col)
+				mb.add_storefront_awning(Vector3(bx, 1.62, bz - bd * 0.5), bw * 0.78, 0.85, -1.0, awning_col)
 
-			var patio_d := d * 0.24
-			var patio_z := bz - bd * 0.5 - patio_d * 0.5 - 0.15
-			_add_flat_quad(st, Vector2(bx, patio_z), Vector2(bw * 0.88, patio_d), 0.022, _abandoned_tint(Color(0.72, 0.58, 0.42), is_abandoned, 0.24))
+				var patio_d := d * 0.24
+				var patio_z := bz - bd * 0.5 - patio_d * 0.5 - 0.15
+				mb.add_flat_quad(Vector2(bx, patio_z), Vector2(bw * 0.88, patio_d), 0.022, _abandoned_tint(Color(0.76, 0.63, 0.46), is_abandoned, 0.24))
 
+			else:
+				# Stepped-Parapet Storefront
+				var lot_depth := d * 0.36
+				var lot_z := b_off.y - hd + lot_depth * 0.5 + 0.1
+				mb.add_flat_quad(Vector2(b_off.x, lot_z), Vector2(w - 0.8, lot_depth), 0.02, lot_col)
+				_mb_parking_row(mb, Vector2(b_off.x, lot_z - lot_depth * 0.18), w - 2.2, lot_depth * 0.42, rng, 0.0 if is_abandoned else 0.38)
+
+				var b_depth := d * 0.46
+				var b_z := b_off.y + hd - b_depth * 0.5 - 0.55
+				var bw := w * 0.82
+				var bh := rng.randf_range(2.45, 3.10)
+				mb.add_parapet_box(Vector3(b_off.x, 0.0, b_z), Vector3(bw, bh, b_depth), wall_col, roof_deck_col, trim_col, 0.28, 0.22, 0.10)
+				mb.add_box(Vector3(b_off.x, bh + 0.36, b_z - b_depth * 0.5 + 0.18), Vector3(bw * 0.68, 0.46, 0.30), wall_col.lightened(0.06), 0.06)
+				mb.add_window_grid(Vector3(b_off.x, 0.0, b_z), Vector3(bw, bh, b_depth), 1, 1.55, 1.05, 1.18, 0.35, 0.50, glass_col, trim_col, false, 13)
+				mb.add_storefront_awning(Vector3(b_off.x, 1.72, b_z - b_depth * 0.5), bw * 0.78, 0.80, -1.0, awning_col)
+				_mb_hvac_units(mb, Vector3(b_off.x, bh, b_z), Vector2(bw * 0.8, b_depth * 0.7), rng, 2)
 		else:
-			# Stepped-Parapet Storefront
-			var lot_depth := d * 0.36
-			var lot_z := b_off.y - hd + lot_depth * 0.5 + 0.1
-			_add_flat_quad(st, Vector2(b_off.x, lot_z), Vector2(w - 0.8, lot_depth), 0.02, lot_col)
-			_add_parking_row(st, Vector2(b_off.x, lot_z - lot_depth * 0.18), w - 2.2, lot_depth * 0.42, rng, 0.0 if is_abandoned else 0.38)
-
-			var b_depth := d * 0.46
-			var b_z := b_off.y + hd - b_depth * 0.5 - 0.55
-			var bw := w * 0.82
-			var bh := rng.randf_range(2.4, 3.2)
-			_add_flat_roof_box(st, Vector3(b_off.x, 0.0, b_z), Vector3(bw, bh, b_depth), wall_col, roof_col)
-			_add_box(st, Vector3(b_off.x, bh + 0.28, b_z - b_depth * 0.5 + 0.18), Vector3(bw * 0.72, 0.56, 0.36), wall_col.lightened(0.06))
-			_add_storefront_awning(st, Vector3(b_off.x, 1.65, b_z - b_depth * 0.5), bw * 0.78, 0.80, -1.0, awning_col)
-			_add_hvac_units(st, Vector3(b_off.x, bh, b_z), Vector2(bw, b_depth), rng, 2)
-	else:
-		if tier_level >= 4 and merge_count >= 3 and style_roll >= 0.30:
-			# Tier 4: Downtown 4-Tier Glass Curtain-Wall Skyscraper with Spire Crown
-			var lot_depth := d * 0.26
-			var lot_z := b_off.y - hd + lot_depth * 0.5 + 0.1
-			_add_flat_quad(st, Vector2(b_off.x, lot_z), Vector2(w - 1.0, lot_depth), 0.02, lot_col)
-			_add_parking_row(st, Vector2(b_off.x, lot_z - lot_depth * 0.12), w - 2.4, lot_depth * 0.44, rng, 0.0 if is_abandoned else 0.48)
-
-			var b_depth := d * 0.56
-			var b_z := b_off.y + hd - b_depth * 0.5 - 0.55
-			var base_w := w * 0.84
-			var glass_col := _abandoned_tint(Color(0.24, 0.48, 0.72), is_abandoned, 0.32)
-			var mullion_col := _abandoned_tint(Color(0.82, 0.85, 0.90), is_abandoned, 0.26)
-
-			var h1 := rng.randf_range(3.2, 3.8)
-			var h2 := rng.randf_range(3.6, 4.4)
-			var h3 := rng.randf_range(3.4, 4.2)
-			var h4 := rng.randf_range(2.6, 3.4)
-
-			# Podium lobby
-			_add_flat_roof_box(st, Vector3(b_off.x, 0.0, b_z), Vector3(base_w, h1, b_depth), mullion_col, roof_col)
-			_add_horizontal_bands(st, Vector3(b_off.x, 0.0, b_z), Vector3(base_w, h1, b_depth), glass_col, 2)
-			_add_storefront_awning(st, Vector3(b_off.x, 1.95, b_z - b_depth * 0.5), base_w * 0.42, 1.15, -1.0, glass_col)
-
-			# Tier 2 glass shaft
-			var w2 := base_w * 0.76
-			var d2 := b_depth * 0.78
-			_add_flat_roof_box(st, Vector3(b_off.x, h1, b_z), Vector3(w2, h2, d2), glass_col, mullion_col)
-			_add_horizontal_bands(st, Vector3(b_off.x, h1, b_z), Vector3(w2, h2, d2), mullion_col, 3)
-
-			# Tier 3 glass shaft
-			var w3 := w2 * 0.74
-			var d3 := d2 * 0.76
-			_add_flat_roof_box(st, Vector3(b_off.x, h1 + h2, b_z), Vector3(w3, h3, d3), glass_col.lightened(0.06), mullion_col)
-			_add_horizontal_bands(st, Vector3(b_off.x, h1 + h2, b_z), Vector3(w3, h3, d3), mullion_col, 2)
-
-			# Tier 4 crown & spire
-			var w4 := w3 * 0.66
-			var d4 := d3 * 0.68
-			var top_y := h1 + h2 + h3
-			_add_flat_roof_box(st, Vector3(b_off.x, top_y, b_z), Vector3(w4, h4, d4), mullion_col, glass_col.lightened(0.10))
-			_add_cone(st, Vector3(b_off.x, top_y + h4, b_z), minf(w4, d4) * 0.28, 2.4, mullion_col.lightened(0.08), 8)
-
-		elif style_roll >= 0.38 and style_roll < 0.72:
-			# Stepped Mid-Rise Office Tower (scales taller at Tier 3+)
-			var height_scale := 1.25 if tier_level >= 3 else 1.0
-			var lot_depth := d * 0.30
-			var lot_z := b_off.y - hd + lot_depth * 0.5 + 0.1
-			_add_flat_quad(st, Vector2(b_off.x, lot_z), Vector2(w - 1.0, lot_depth), 0.02, lot_col)
-			_add_parking_row(st, Vector2(b_off.x, lot_z - lot_depth * 0.14), w - 2.4, lot_depth * 0.44, rng, 0.0 if is_abandoned else 0.42)
-
-			var b_depth := d * 0.52
-			var b_z := b_off.y + hd - b_depth * 0.5 - 0.55
-			var base_w := w * 0.82
-			var h1 := rng.randf_range(2.6, 3.2) * height_scale
-			var h2 := rng.randf_range(2.4, 3.1) * height_scale
-			var h3 := rng.randf_range(1.8, 2.5) * height_scale
-
-			_add_flat_roof_box(st, Vector3(b_off.x, 0.0, b_z), Vector3(base_w, h1, b_depth), wall_col, roof_col)
-			_add_horizontal_bands(st, Vector3(b_off.x, 0.0, b_z), Vector3(base_w, h1, b_depth), roof_col.darkened(0.12), 1)
-			_add_storefront_awning(st, Vector3(b_off.x, 1.75, b_z - b_depth * 0.5), base_w * 0.34, 1.05, -1.0, roof_col)
-
-			var mid_w := base_w * 0.72
-			var mid_d := b_depth * 0.74
-			_add_flat_roof_box(st, Vector3(b_off.x, h1, b_z), Vector3(mid_w, h2, mid_d), wall_col.lightened(0.03), roof_col)
-			_add_horizontal_bands(st, Vector3(b_off.x, h1, b_z), Vector3(mid_w, h2, mid_d), roof_col.darkened(0.12), 2)
-
-			var top_w := mid_w * 0.66
-			var top_d := mid_d * 0.70
-			_add_flat_roof_box(st, Vector3(b_off.x, h1 + h2, b_z), Vector3(top_w, h3, top_d), wall_col.lightened(0.06), roof_col.lightened(0.05))
-			_add_hvac_units(st, Vector3(b_off.x, h1 + h2 + h3, b_z), Vector2(top_w, top_d), rng, 2)
-
-		elif style_roll >= 0.72:
-			# Anchor Supermarket / Big-Box Store
-			var lot_depth := d * 0.42
-			var lot_z := b_off.y - hd + lot_depth * 0.5 + 0.1
-			_add_flat_quad(st, Vector2(b_off.x, lot_z), Vector2(w - 0.8, lot_depth), 0.02, lot_col)
-			_add_parking_row(st, Vector2(b_off.x, lot_z - lot_depth * 0.24), w - 2.2, lot_depth * 0.34, rng, 0.0 if is_abandoned else 0.45)
-			_add_parking_row(st, Vector2(b_off.x, lot_z + lot_depth * 0.22), w - 2.2, lot_depth * 0.34, rng, 0.0 if is_abandoned else 0.35)
+			# Downgraded 2x/3x Tier 1: Low-Rise Neighborhood Market Strip
+			var lot_depth := d * 0.40
+			var lot_z := b_off.y - hd + lot_depth * 0.5 + 0.12
+			mb.add_flat_quad(Vector2(b_off.x, lot_z), Vector2(w - 0.9, lot_depth), 0.02, lot_col)
+			_mb_parking_row(mb, Vector2(b_off.x, lot_z - lot_depth * 0.14), w - 2.2, lot_depth * 0.42, rng, 0.0 if is_abandoned else 0.36)
 
 			var b_depth := d * 0.42
-			var b_z := b_off.y + hd - b_depth * 0.5 - 0.5
-			var bw := w * 0.88
-			var bh := rng.randf_range(3.0, 3.6)
-			_add_flat_roof_box(st, Vector3(b_off.x, 0.0, b_z), Vector3(bw, bh, b_depth), wall_col, roof_col)
-			_add_horizontal_bands(st, Vector3(b_off.x, 0.0, b_z), Vector3(bw, bh, b_depth), awning_col, 1)
-			var tower_w := minf(4.6, bw * 0.28)
-			_add_flat_roof_box(st, Vector3(b_off.x, bh, b_z - b_depth * 0.18), Vector3(tower_w, 1.35, b_depth * 0.64), wall_col.lightened(0.06), awning_col)
-			_add_storefront_awning(st, Vector3(b_off.x, 1.85, b_z - b_depth * 0.5), bw * 0.68, 0.95, -1.0, awning_col)
-			_add_hvac_units(st, Vector3(b_off.x, bh, b_z), Vector2(bw, b_depth), rng, 4)
-
-		else:
-			# L-Shaped or U-Shaped Multi-Tenant Strip Plaza
-			var is_u_shape := (merge_count >= 3 and w >= 18.0)
-			var wing_w := clampf(w * 0.22, 3.0, 4.6)
-			var wing_d := d * 0.36
-			var b_depth := d * 0.44
 			var b_z := b_off.y + hd - b_depth * 0.5 - 0.55
-
-			var lot_x := b_off.x if is_u_shape else (b_off.x - wing_w * 0.45)
-			var lot_w := (w - wing_w * 2.0 - 1.2) if is_u_shape else (w - wing_w - 1.2)
-			var lot_depth := d * 0.38
-			var lot_z := b_off.y - hd + lot_depth * 0.5 + 0.15
-			_add_flat_quad(st, Vector2(lot_x, lot_z), Vector2(maxf(3.0, lot_w), lot_depth), 0.02, lot_col)
-			_add_parking_row(st, Vector2(lot_x, lot_z - lot_depth * 0.16), maxf(2.4, lot_w - 1.2), lot_depth * 0.42, rng, 0.0 if is_abandoned else 0.42)
-
-			var units := merge_count
+			var units := clampi(merge_count, 2, 3)
 			var gap := 0.25
 			var total_w := w - 1.2
 			var unit_w := (total_w - gap * float(units - 1)) / float(units)
 			for u in range(units):
 				var ux := b_off.x - total_w * 0.5 + unit_w * 0.5 + float(u) * (unit_w + gap)
-				var uh := rng.randf_range(2.5, 3.6)
+				var uh := rng.randf_range(2.5, 3.05)
 				var u_wall: Color = _abandoned_tint(COM_WALLS[(u + rng.randi()) % COM_WALLS.size()], is_abandoned, 0.28)
-				var u_roof: Color = _abandoned_tint(COM_ROOFS[(u + rng.randi()) % COM_ROOFS.size()], is_abandoned, 0.32)
 				var u_awn: Color = Color(0.42, 0.33, 0.23) if is_abandoned else AWNING_COLORS[(u + rng.randi()) % AWNING_COLORS.size()]
-				_add_flat_roof_box(st, Vector3(ux, 0.0, b_z), Vector3(unit_w, uh, b_depth), u_wall, u_roof)
-				_add_storefront_awning(st, Vector3(ux, 1.65, b_z - b_depth * 0.5), unit_w * 0.84, 0.78, -1.0, u_awn)
-				_add_hvac_units(st, Vector3(ux, uh, b_z), Vector2(unit_w, b_depth), rng, 2)
+				mb.add_parapet_box(Vector3(ux, 0.0, b_z), Vector3(unit_w, uh, b_depth), u_wall, roof_deck_col, trim_col, 0.24, 0.18, 0.10)
+				mb.add_window_grid(Vector3(ux, 0.0, b_z), Vector3(unit_w, uh, b_depth), 1, 1.50, 0.95, 1.08, 0.36, 0.44, glass_col, trim_col, false, 1)
+				mb.add_storefront_awning(Vector3(ux, 1.65, b_z - b_depth * 0.5), unit_w * 0.80, 0.72, -1.0, u_awn)
+				_mb_hvac_units(mb, Vector3(ux, uh, b_z), Vector2(unit_w * 0.78, b_depth * 0.72), rng, 1)
 
-			var wing_z := b_z - b_depth * 0.5 - wing_d * 0.5 + 0.1
-			var right_wx := b_off.x + total_w * 0.5 - wing_w * 0.5
-			_add_flat_roof_box(st, Vector3(right_wx, 0.0, wing_z), Vector3(wing_w, 2.7, wing_d), wall_col, roof_col)
-			if is_u_shape:
-				var left_wx := b_off.x - total_w * 0.5 + wing_w * 0.5
-				_add_flat_roof_box(st, Vector3(left_wx, 0.0, wing_z), Vector3(wing_w, 2.7, wing_d), wall_col.darkened(0.03), roof_col)
+	elif tier == 2:
+		# === TIER 2: COMMUNITY RETAIL & PLAZAS ===
+		if merge_count == 1:
+			if style_roll < 0.52:
+				# 2-Story Main Street Mixed-Use Shop w/ Retail Plinth & Upper Framed Windows
+				var lot_depth := d * 0.30
+				var lot_z := b_off.y - hd + lot_depth * 0.5 + 0.1
+				mb.add_flat_quad(Vector2(b_off.x, lot_z), Vector2(w - 0.8, lot_depth), 0.02, lot_col)
+				_mb_parking_row(mb, Vector2(b_off.x, lot_z - lot_depth * 0.12), w - 2.0, lot_depth * 0.44, rng, 0.0 if is_abandoned else 0.44)
 
-	if merge_count >= 2:
+				var b_depth := d * 0.52
+				var b_z := b_off.y + hd - b_depth * 0.5 - 0.50
+				var bw := w * 0.84
+				var plinth_h := 2.05
+				var upper_h := rng.randf_range(2.55, 3.15)
+				var bh := plinth_h + upper_h
+				var plinth_col := _abandoned_tint(Color(0.76, 0.47, 0.36), is_abandoned, 0.26)
+
+				mb.add_retail_plinth(Vector3(b_off.x, 0.0, b_z), Vector3(bw + 0.10, plinth_h, b_depth + 0.10), plinth_col, trim_col, glass_col, awning_col, true, is_abandoned)
+				mb.add_parapet_box(Vector3(b_off.x, plinth_h, b_z), Vector3(bw, upper_h, b_depth), wall_col, roof_deck_col, roof_col, 0.30, 0.22, 0.08)
+				mb.add_window_grid(Vector3(b_off.x, plinth_h, b_z), Vector3(bw, upper_h, b_depth), 2, 1.32, 0.68, 0.78, 0.28, 0.28, glass_col, trim_col)
+				mb.add_box(Vector3(b_off.x, bh + 0.36, b_z - b_depth * 0.5 + 0.20), Vector3(bw * 0.68, 0.42, 0.30), wall_col.lightened(0.05), 0.05)
+				_mb_hvac_units(mb, Vector3(b_off.x, bh, b_z), Vector2(bw * 0.78, b_depth * 0.72), rng, 2)
+			else:
+				# 2-Story Corner Bank / Commercial Emporium w/ Columned Portico
+				var side := -1.0 if rng.randf() < 0.5 else 1.0
+				var lot_w := maxf(2.0, w * 0.24)
+				var lot_x := b_off.x + side * (hw - lot_w * 0.5 - 0.22)
+				mb.add_flat_quad(Vector2(lot_x, b_off.y), Vector2(lot_w, d - 0.7), 0.02, lot_col)
+				for s_i in range(2):
+					var sz := b_off.y - hd * 0.30 + float(s_i) * (d * 0.42)
+					mb.add_flat_quad(Vector2(lot_x, sz), Vector2(lot_w * 0.70, 0.11), 0.024, stripe_col)
+
+				var bw := maxf(2.6, w - lot_w - 0.70)
+				var b_depth := d * 0.56
+				var bh := rng.randf_range(4.6, 5.3)
+				var bx := b_off.x - side * (lot_w * 0.5 + 0.12)
+				var b_z := b_off.y + hd * 0.10
+				var stone_wall := _abandoned_tint(Color(0.91, 0.89, 0.84), is_abandoned, 0.26)
+				mb.add_parapet_box(Vector3(bx, 0.0, b_z), Vector3(bw, bh, b_depth), stone_wall, roof_deck_col, roof_col, 0.32, 0.24, 0.10)
+				mb.add_box(Vector3(bx, bh * 0.48, b_z), Vector3(bw + 0.16, 0.16, b_depth + 0.16), trim_col, 0.06, ArchMeshBuilder.SurfaceKind.OPAQUE, true)
+				mb.add_window_grid(Vector3(bx, 0.0, b_z), Vector3(bw, bh, b_depth), 2, 1.38, 0.72, 0.94, 0.58, 0.45, glass_col, trim_col, true)
+				mb.add_front_door(Vector3(bx, 0.02, b_z - b_depth * 0.5), Vector3(0.0, 0.0, -1.0), minf(1.25, bw * 0.36), 1.65, roof_col.darkened(0.18), glass_col, trim_col)
+
+				# Columned entrance portico
+				var port_w := bw * 0.58
+				var port_z := b_z - b_depth * 0.5 - 0.55
+				mb.add_box(Vector3(bx, 2.30, port_z), Vector3(port_w, 0.28, 1.12), roof_col, 0.08, ArchMeshBuilder.SurfaceKind.OPAQUE, true)
+				for cs: float in [-1.0, 1.0]:
+					mb.add_box(Vector3(bx + cs * (port_w * 0.40), 1.12, port_z - 0.34), Vector3(0.24, 2.24, 0.24), stone_wall.lightened(0.06), 0.08)
+				_mb_hvac_units(mb, Vector3(bx, bh, b_z), Vector2(bw * 0.74, b_depth * 0.70), rng, 2)
+		else:
+			if style_roll >= 0.50:
+				# Anchor Supermarket / Big-Box Retail Center w/ Glazed Entry Tower
+				var lot_depth := d * 0.42
+				var lot_z := b_off.y - hd + lot_depth * 0.5 + 0.1
+				mb.add_flat_quad(Vector2(b_off.x, lot_z), Vector2(w - 0.8, lot_depth), 0.02, lot_col)
+				_mb_parking_row(mb, Vector2(b_off.x, lot_z - lot_depth * 0.24), w - 2.2, lot_depth * 0.34, rng, 0.0 if is_abandoned else 0.46)
+				_mb_parking_row(mb, Vector2(b_off.x, lot_z + lot_depth * 0.22), w - 2.2, lot_depth * 0.34, rng, 0.0 if is_abandoned else 0.36)
+
+				var b_depth := d * 0.44
+				var b_z := b_off.y + hd - b_depth * 0.5 - 0.5
+				var bw := w * 0.88
+				var bh := rng.randf_range(3.9, 4.5)
+				mb.add_parapet_box(Vector3(b_off.x, 0.0, b_z), Vector3(bw, bh, b_depth), wall_col, roof_deck_col, awning_col, 0.34, 0.24, 0.10)
+				mb.add_window_grid(Vector3(b_off.x, 0.0, b_z), Vector3(bw, bh, b_depth), 1, 2.0, 1.35, 1.30, 0.42, 1.65, glass_col, trim_col, false, 13)
+				var tower_w := minf(5.2, bw * 0.28)
+				mb.add_curtain_wall_tier(Vector3(b_off.x, bh, b_z - b_depth * 0.16), Vector3(tower_w, 1.65, b_depth * 0.64), sky_glass, mullion_col, 1, 1.25, 0.22, 0, true)
+				mb.add_storefront_awning(Vector3(b_off.x, 2.0, b_z - b_depth * 0.5), bw * 0.72, 0.95, -1.0, awning_col)
+				_mb_hvac_units(mb, Vector3(b_off.x, bh, b_z), Vector2(bw * 0.86, b_depth * 0.74), rng, 4)
+			else:
+				# L-Shaped (2x) or U-Shaped (3x) Multi-Tenant Strip Plaza w/ 2-Story Corner Anchor
+				var is_u_shape := (merge_count >= 3 and w >= 18.0)
+				var wing_w := clampf(w * 0.22, 3.0, 4.8)
+				var wing_d := d * 0.36
+				var b_depth := d * 0.44
+				var b_z := b_off.y + hd - b_depth * 0.5 - 0.55
+
+				var lot_x := b_off.x if is_u_shape else (b_off.x - wing_w * 0.45)
+				var lot_w := (w - wing_w * 2.0 - 1.2) if is_u_shape else (w - wing_w - 1.2)
+				var lot_depth := d * 0.38
+				var lot_z := b_off.y - hd + lot_depth * 0.5 + 0.15
+				mb.add_flat_quad(Vector2(lot_x, lot_z), Vector2(maxf(3.0, lot_w), lot_depth), 0.02, lot_col)
+				_mb_parking_row(mb, Vector2(lot_x, lot_z - lot_depth * 0.16), maxf(2.4, lot_w - 1.2), lot_depth * 0.42, rng, 0.0 if is_abandoned else 0.44)
+
+				var units := clampi(merge_count, 2, 3)
+				var gap := 0.25
+				var total_w := w - 1.2
+				var unit_w := (total_w - gap * float(units - 1)) / float(units)
+				for u in range(units):
+					var ux := b_off.x - total_w * 0.5 + unit_w * 0.5 + float(u) * (unit_w + gap)
+					var uh := rng.randf_range(3.4, 4.1)
+					var u_wall: Color = _abandoned_tint(COM_WALLS[(u + rng.randi()) % COM_WALLS.size()], is_abandoned, 0.28)
+					var u_roof: Color = _abandoned_tint(COM_ROOFS[(u + rng.randi()) % COM_ROOFS.size()], is_abandoned, 0.32)
+					var u_awn: Color = Color(0.42, 0.33, 0.23) if is_abandoned else AWNING_COLORS[(u + rng.randi()) % AWNING_COLORS.size()]
+					mb.add_parapet_box(Vector3(ux, 0.0, b_z), Vector3(unit_w, uh, b_depth), u_wall, roof_deck_col, u_roof, 0.26, 0.20, 0.10)
+					mb.add_window_grid(Vector3(ux, 0.0, b_z), Vector3(unit_w, uh, b_depth), 2, 1.40, 0.80, 0.85, 0.35, 0.35, glass_col, trim_col, false, 1)
+					mb.add_storefront_awning(Vector3(ux, 1.75, b_z - b_depth * 0.5), unit_w * 0.84, 0.80, -1.0, u_awn)
+					_mb_hvac_units(mb, Vector3(ux, uh, b_z), Vector2(unit_w * 0.78, b_depth * 0.72), rng, 2)
+
+				# 2-Story corner anchor wing(s)
+				var wing_z := b_z - b_depth * 0.5 - wing_d * 0.5 + 0.1
+				var anchor_h := rng.randf_range(4.8, 5.4)
+				var right_wx := b_off.x + total_w * 0.5 - wing_w * 0.5
+				mb.add_parapet_box(Vector3(right_wx, 0.0, wing_z), Vector3(wing_w, anchor_h, wing_d), wall_col, roof_deck_col, roof_col, 0.28, 0.20, 0.10)
+				mb.add_window_grid(Vector3(right_wx, 0.0, wing_z), Vector3(wing_w, anchor_h, wing_d), 2, 1.35, 0.72, 0.88, 0.48, 0.42, glass_col, trim_col)
+				if is_u_shape:
+					var left_wx := b_off.x - total_w * 0.5 + wing_w * 0.5
+					mb.add_parapet_box(Vector3(left_wx, 0.0, wing_z), Vector3(wing_w, anchor_h * 0.92, wing_d), wall_col.darkened(0.03), roof_deck_col, roof_col, 0.26, 0.20, 0.10)
+					mb.add_window_grid(Vector3(left_wx, 0.0, wing_z), Vector3(wing_w, anchor_h * 0.92, wing_d), 2, 1.35, 0.70, 0.82, 0.45, 0.40, glass_col, trim_col)
+
+	elif tier == 3:
+		# === TIER 3: MID-RISE BUSINESS DISTRICT ===
+		if merge_count == 1:
+			var plaza_d := d * 0.28
+			var plaza_z := b_off.y - hd + plaza_d * 0.5 + 0.1
+			_mb_urban_plaza(mb, Vector2(b_off.x, plaza_z), Vector2(w - 0.8, plaza_d), 0.020, is_abandoned)
+
+			var b_depth := d * 0.58
+			var b_z := b_off.y + hd - b_depth * 0.5 - 0.45
+			var base_w := w * 0.80
+
+			if style_roll < 0.52:
+				# Boutique 4-Story Office Tower (Glazed Plinth + Framed Stone Upper)
+				var h1 := rng.randf_range(2.6, 3.1)
+				var h2 := rng.randf_range(5.4, 6.4)
+				mb.add_retail_plinth(Vector3(b_off.x, 0.0, b_z), Vector3(base_w, h1, b_depth), mullion_col, trim_col, dark_glass, roof_col, true, is_abandoned)
+
+				var shaft_w := base_w * 0.86
+				var shaft_d := b_depth * 0.86
+				mb.add_parapet_box(Vector3(b_off.x, h1, b_z), Vector3(shaft_w, h2, shaft_d), wall_col.lightened(0.04), roof_deck_col, mullion_col, 0.30, 0.22, 0.08)
+				mb.add_window_grid(Vector3(b_off.x, h1, b_z), Vector3(shaft_w, h2, shaft_d), 4, 1.32, 0.74, 0.86, 0.34, 0.34, sky_glass, mullion_col)
+				_mb_rooftop_penthouse(mb, Vector3(b_off.x, h1 + h2, b_z), Vector3(shaft_w * 0.54, 1.25, shaft_d * 0.54), mullion_col, roof_deck_col, dark_glass)
+			else:
+				# Modern Glass Curtain-Wall Financial Building w/ Cantilevered Crown
+				var h1 := rng.randf_range(2.5, 2.9)
+				var h2 := rng.randf_range(5.6, 6.6)
+				var h3 := rng.randf_range(1.5, 1.9)
+				mb.add_retail_plinth(Vector3(b_off.x, 0.0, b_z), Vector3(base_w * 0.92, h1, b_depth * 0.92), mullion_col.darkened(0.05), mullion_col, dark_glass, dark_glass, false, is_abandoned)
+
+				var shaft_w := base_w * 0.82
+				var shaft_d := b_depth * 0.82
+				mb.add_curtain_wall_tier(Vector3(b_off.x, h1, b_z), Vector3(shaft_w, h2, shaft_d), sky_glass, mullion_col, 4, 1.15, 0.28, 2, false)
+				# Cantilevered executive crown
+				mb.add_curtain_wall_tier(Vector3(b_off.x, h1 + h2, b_z), Vector3(shaft_w * 1.07, h3, shaft_d * 1.07), sky_glass.lightened(0.06), mullion_col, 1, 1.15, 0.26, 0, true)
+
+		elif merge_count == 2:
+			var plaza_d := d * 0.28
+			var plaza_z := b_off.y - hd + plaza_d * 0.5 + 0.1
+			_mb_urban_plaza(mb, Vector2(b_off.x, plaza_z), Vector2(w - 1.0, plaza_d), 0.020, is_abandoned)
+
+			var b_depth := d * 0.56
+			var b_z := b_off.y + hd - b_depth * 0.5 - 0.50
+			var base_w := w * 0.84
+
+			if style_roll < 0.52:
+				# Stepped 3-Tier Mid-Rise Glass Office Tower
+				var h1 := rng.randf_range(3.0, 3.5)
+				var h2 := rng.randf_range(4.2, 5.0)
+				var h3 := rng.randf_range(3.0, 3.8)
+
+				mb.add_retail_plinth(Vector3(b_off.x, 0.0, b_z), Vector3(base_w, h1, b_depth), mullion_col, trim_col, glass_col, roof_col, true, is_abandoned)
+				var mid_w := base_w * 0.78
+				var mid_d := b_depth * 0.80
+				mb.add_curtain_wall_tier(Vector3(b_off.x, h1, b_z), Vector3(mid_w, h2, mid_d), sky_glass, mullion_col, 3, 1.18, 0.30, 2, true)
+				var top_w := mid_w * 0.70
+				var top_d := mid_d * 0.74
+				mb.add_curtain_wall_tier(Vector3(b_off.x, h1 + h2, b_z), Vector3(top_w, h3, top_d), sky_glass.lightened(0.05), mullion_col, 2, 1.14, 0.26, 0, true)
+				_mb_rooftop_penthouse(mb, Vector3(b_off.x, h1 + h2 + h3, b_z), Vector3(top_w * 0.52, 1.20, top_d * 0.52), mullion_col, roof_deck_col, dark_glass)
+			else:
+				# Terraced Corporate Center w/ Rooftop Garden & Glass Slab
+				var h1 := rng.randf_range(3.6, 4.2)
+				var h2 := rng.randf_range(6.0, 7.0)
+				mb.add_retail_plinth(Vector3(b_off.x, 0.0, b_z), Vector3(base_w, h1 * 0.52, b_depth), mullion_col, trim_col, glass_col, dark_glass, true, is_abandoned)
+				mb.add_parapet_box(Vector3(b_off.x, h1 * 0.52, b_z), Vector3(base_w, h1 * 0.48, b_depth), wall_col, roof_deck_col, mullion_col, 0.28, 0.22, 0.06)
+				mb.add_window_grid(Vector3(b_off.x, h1 * 0.52, b_z), Vector3(base_w, h1 * 0.48, b_depth), 1, 1.40, 0.82, 0.90, 0.28, 0.28, sky_glass, mullion_col)
+
+				var side := -1.0 if rng.randf() < 0.5 else 1.0
+				var slab_w := base_w * 0.58
+				var slab_d := b_depth * 0.82
+				var slab_x := b_off.x + side * (base_w * 0.17)
+				mb.add_curtain_wall_tier(Vector3(slab_x, h1, b_z), Vector3(slab_w, h2, slab_d), dark_glass.lightened(0.06), mullion_col, 4, 1.15, 0.30, 2, true)
+				_mb_rooftop_penthouse(mb, Vector3(slab_x, h1 + h2, b_z), Vector3(slab_w * 0.50, 1.20, slab_d * 0.52), mullion_col, roof_deck_col, glass_col)
+
+				var garden_col := Color(0.36, 0.35, 0.21) if is_abandoned else Color(0.38, 0.60, 0.26)
+				var terr_x := b_off.x - side * (base_w * 0.30)
+				mb.add_flat_quad(Vector2(terr_x, b_z), Vector2(base_w * 0.28, b_depth * 0.64), h1 + 0.03, garden_col)
+
+		else:
+			# 3x Tier 3: Twin-Tower Atrium Office Complex OR Grand Stepped Business Center w/ Helipad
+			var plaza_d := d * 0.28
+			var plaza_z := b_off.y - hd + plaza_d * 0.5 + 0.1
+			_mb_urban_plaza(mb, Vector2(b_off.x, plaza_z), Vector2(w - 1.0, plaza_d), 0.020, is_abandoned)
+
+			var b_depth := d * 0.56
+			var b_z := b_off.y + hd - b_depth * 0.5 - 0.50
+			var base_w := w * 0.86
+
+			if style_roll < 0.52:
+				# Twin-Tower Atrium Office Complex w/ Glossy Skybridge
+				var h1 := rng.randf_range(3.2, 3.8)
+				var h2 := rng.randf_range(7.2, 8.6)
+				mb.add_retail_plinth(Vector3(b_off.x, 0.0, b_z), Vector3(base_w, h1, b_depth), mullion_col, trim_col, glass_col, dark_glass, true, is_abandoned)
+
+				var tw := base_w * 0.35
+				var td := b_depth * 0.82
+				var offset_x := base_w * 0.26
+				for s: float in [-1.0, 1.0]:
+					var tx := b_off.x + s * offset_x
+					mb.add_curtain_wall_tier(Vector3(tx, h1, b_z), Vector3(tw, h2, td), sky_glass, mullion_col, 5, 1.15, 0.32, 2, true)
+					_mb_rooftop_penthouse(mb, Vector3(tx, h1 + h2, b_z), Vector3(tw * 0.52, 1.25, td * 0.52), mullion_col, roof_deck_col, dark_glass)
+
+				var span_w := (offset_x * 2.0) - tw + 0.3
+				mb.add_curtain_wall_tier(Vector3(b_off.x, h1 + h2 * 0.52, b_z), Vector3(span_w, 1.75, td * 0.48), sky_glass.lightened(0.08), mullion_col, 1, 1.15, 0.20, 0, true)
+			else:
+				# Grand Stepped Business Center w/ Executive Helipad
+				var h1 := rng.randf_range(3.2, 3.8)
+				var h2 := rng.randf_range(4.6, 5.4)
+				var h3 := rng.randf_range(3.4, 4.0)
+
+				mb.add_retail_plinth(Vector3(b_off.x, 0.0, b_z), Vector3(base_w, h1, b_depth), mullion_col, trim_col, glass_col, roof_col, true, is_abandoned)
+				var w2 := base_w * 0.74
+				var d2 := b_depth * 0.82
+				mb.add_curtain_wall_tier(Vector3(b_off.x, h1, b_z), Vector3(w2, h2, d2), dark_glass.lightened(0.04), mullion_col, 3, 1.18, 0.34, 2, true)
+				var w3 := w2 * 0.68
+				var d3 := d2 * 0.78
+				var top_y := h1 + h2 + h3
+				mb.add_curtain_wall_tier(Vector3(b_off.x, h1 + h2, b_z), Vector3(w3, h3, d3), sky_glass.lightened(0.05), mullion_col, 2, 1.15, 0.28, 0, true)
+				_mb_helipad_pad(mb, Vector2(b_off.x, b_z), minf(w3, d3) * 0.36, top_y + 0.03, is_abandoned)
+
+	else:
+		# === TIER 4: DOWNTOWN HIGH-RISE SKYSCRAPERS (REFERENCE HERO GLASS TOWERS) ===
+		var plaza_d := d * 0.24
+		var plaza_z := b_off.y - hd + plaza_d * 0.5 + 0.1
+		_mb_urban_plaza(mb, Vector2(b_off.x, plaza_z), Vector2(w - 0.9, plaza_d), 0.020, is_abandoned)
+
+		var b_depth := d * 0.60
+		var b_z := b_off.y + hd - b_depth * 0.5 - 0.45
+		var base_w := w * 0.84
+
+		if merge_count == 1:
+			# Slender Glass Curtain-Wall Pencil High-Rise w/ Stepped Spire
+			var h1 := rng.randf_range(2.8, 3.3)
+			var h2 := rng.randf_range(6.8, 7.8)
+			var h3 := rng.randf_range(4.4, 5.2)
+
+			mb.add_retail_plinth(Vector3(b_off.x, 0.0, b_z), Vector3(base_w, h1, b_depth), mullion_col, trim_col, dark_glass, glass_col, false, is_abandoned)
+			var w2 := base_w * 0.84
+			var d2 := b_depth * 0.84
+			mb.add_curtain_wall_tier(Vector3(b_off.x, h1, b_z), Vector3(w2, h2, d2), sky_glass, mullion_col, 5, 1.10, 0.30, 2, true)
+			var w3 := w2 * 0.76
+			var d3 := d2 * 0.78
+			mb.add_curtain_wall_tier(Vector3(b_off.x, h1 + h2, b_z), Vector3(w3, h3, d3), sky_glass.lightened(0.05), mullion_col, 3, 1.08, 0.26, 2, true)
+			_mb_rooftop_crown(mb, Vector3(b_off.x, h1 + h2 + h3, b_z), Vector3(w3 * 0.72, 1.45, d3 * 0.72), mullion_col, sky_glass, sky_glass.lightened(0.08), true, 2.6)
+
+		elif merge_count == 2:
+			# Stepped Glass Curtain-Wall High-Rise Tower
+			var h1 := rng.randf_range(3.0, 3.6)
+			var h2 := rng.randf_range(5.8, 6.8)
+			var h3 := rng.randf_range(4.8, 5.6)
+			var h4 := rng.randf_range(2.6, 3.2)
+
+			mb.add_retail_plinth(Vector3(b_off.x, 0.0, b_z), Vector3(base_w, h1, b_depth), mullion_col, trim_col, dark_glass, glass_col, false, is_abandoned)
+			var w2 := base_w * 0.80
+			var d2 := b_depth * 0.82
+			mb.add_curtain_wall_tier(Vector3(b_off.x, h1, b_z), Vector3(w2, h2, d2), sky_glass.darkened(0.04), mullion_col, 4, 1.12, 0.34, 2, true)
+			var w3 := w2 * 0.76
+			var d3 := d2 * 0.80
+			mb.add_curtain_wall_tier(Vector3(b_off.x, h1 + h2, b_z), Vector3(w3, h3, d3), sky_glass.lightened(0.03), mullion_col, 3, 1.10, 0.30, 2, true)
+
+			var w4 := w3 * 0.70
+			var d4 := d3 * 0.74
+			var top_y := h1 + h2 + h3
+			if style_roll < 0.45:
+				mb.add_curtain_wall_tier(Vector3(b_off.x, top_y, b_z), Vector3(w4, h4, d4), sky_glass.lightened(0.07), mullion_col, 2, 1.08, 0.26, 0, true)
+				_mb_helipad_pad(mb, Vector2(b_off.x, b_z), minf(w4, d4) * 0.36, top_y + h4 + 0.03, is_abandoned)
+			else:
+				_mb_rooftop_crown(mb, Vector3(b_off.x, top_y, b_z), Vector3(w4, h4, d4), mullion_col, sky_glass, sky_glass.lightened(0.08), true, 3.1)
+
+		else:
+			if style_roll >= 0.46:
+				# Flagship 4-Tier Setback Glass Curtain-Wall Skyscraper w/ Spire Crown
+				var h1 := rng.randf_range(3.2, 3.8)
+				var h2 := rng.randf_range(5.8, 6.8)
+				var h3 := rng.randf_range(5.2, 6.2)
+				var h4 := rng.randf_range(3.2, 4.0)
+
+				mb.add_retail_plinth(Vector3(b_off.x, 0.0, b_z), Vector3(base_w, h1, b_depth), mullion_col, trim_col, dark_glass, glass_col, false, is_abandoned)
+				var w2 := base_w * 0.78
+				var d2 := b_depth * 0.82
+				mb.add_curtain_wall_tier(Vector3(b_off.x, h1, b_z), Vector3(w2, h2, d2), sky_glass.darkened(0.03), mullion_col, 4, 1.14, 0.38, 2, true)
+				var w3 := w2 * 0.76
+				var d3 := d2 * 0.78
+				mb.add_curtain_wall_tier(Vector3(b_off.x, h1 + h2, b_z), Vector3(w3, h3, d3), sky_glass.lightened(0.04), mullion_col, 4, 1.10, 0.32, 2, true)
+				var w4 := w3 * 0.70
+				var d4 := d3 * 0.72
+				_mb_rooftop_crown(mb, Vector3(b_off.x, h1 + h2 + h3, b_z), Vector3(w4, h4, d4), mullion_col, sky_glass, sky_glass.lightened(0.09), true, 3.6)
+			else:
+				# Dual-Tower Downtown Corporate HQ w/ Double-Deck Glossy Skybridge
+				var h1 := rng.randf_range(3.4, 4.0)
+				var h2a := rng.randf_range(13.6, 15.8)
+				var h2b := rng.randf_range(10.6, 12.4)
+
+				mb.add_retail_plinth(Vector3(b_off.x, 0.0, b_z), Vector3(base_w, h1, b_depth), mullion_col, trim_col, dark_glass, glass_col, false, is_abandoned)
+				var tw := base_w * 0.35
+				var td := b_depth * 0.82
+				var offset_x := base_w * 0.25
+				var left_x := b_off.x - offset_x
+				var right_x := b_off.x + offset_x
+
+				# Primary (taller) skyscraper shaft + stepped spire crown
+				mb.add_curtain_wall_tier(Vector3(left_x, h1, b_z), Vector3(tw, h2a, td), sky_glass.darkened(0.03), mullion_col, 9, 1.12, 0.34, 3, true)
+				_mb_rooftop_crown(mb, Vector3(left_x, h1 + h2a, b_z), Vector3(tw * 0.72, 1.9, td * 0.74), mullion_col, sky_glass, sky_glass.lightened(0.08), true, 3.2)
+
+				# Secondary skyscraper shaft + rooftop helipad
+				mb.add_curtain_wall_tier(Vector3(right_x, h1, b_z), Vector3(tw, h2b, td), sky_glass.lightened(0.03), mullion_col, 7, 1.12, 0.34, 3, true)
+				_mb_helipad_pad(mb, Vector2(right_x, b_z), minf(tw, td) * 0.36, h1 + h2b + 0.03, is_abandoned)
+
+				# Elevated double-deck curtain-wall glass skybridge
+				var span_w := (offset_x * 2.0) - tw + 0.35
+				var bridge_y := h1 + h2b * 0.56
+				mb.add_curtain_wall_tier(Vector3(b_off.x, bridge_y, b_z), Vector3(span_w, 2.3, td * 0.50), sky_glass.lightened(0.09), mullion_col, 2, 1.10, 0.20, 0, true)
+
+	if merge_count >= 2 or tier >= 3:
 		local_trees.append(Vector3(b_off.x - hw + 0.8, 0.0, b_off.y + hd - 0.8))
 		local_trees.append(Vector3(b_off.x + hw - 0.8, 0.0, b_off.y + hd - 0.8))
 
 
 # --- INDUSTRIAL ---
 static func _build_industrial(
-	st: SurfaceTool,
+	mb: ArchMeshBuilder,
 	size: Vector2,
 	merge_count: int,
 	rng: RandomNumberGenerator,
@@ -622,195 +1060,370 @@ static func _build_industrial(
 	clean_grade: int = 1,
 	is_abandoned: bool = false
 ) -> void:
-	var w := size.x
-	var d := size.y
+	# RNG draw #1 MUST remain style_roll for BuildingManager._pick_suitability_biased_seed()
+	var style_roll := rng.randf()
+	var grade := clampi(clean_grade, 1, 3)
+	var is_clean := grade >= 2
+	var is_rd := grade >= 3
+	var w := maxf(4.0, size.x)
+	var d := maxf(4.0, size.y)
 	var hw := w * 0.5
 	var hd := d * 0.5
 
-	var style_roll := rng.randf()
-	var is_clean := clean_grade >= 2
-	var is_rd := clean_grade >= 3
-	var pad_col := _abandoned_tint(Color(0.73, 0.74, 0.73) if is_clean else Color(0.68, 0.67, 0.64), is_abandoned, 0.20)
-	var fence_col := _abandoned_tint(Color(0.36, 0.48, 0.34) if is_rd else Color(0.45, 0.45, 0.43), is_abandoned, 0.22)
-	var bay_col := _abandoned_tint(Color(0.28, 0.64, 0.78) if is_rd else Color(0.84, 0.72, 0.24), is_abandoned, 0.26)
+	var pad_col := _abandoned_tint(Color(0.79, 0.81, 0.79) if is_rd else (Color(0.75, 0.76, 0.75) if is_clean else Color(0.71, 0.70, 0.67)), is_abandoned, 0.20)
+	var fence_col := _abandoned_tint(Color(0.36, 0.52, 0.36) if is_rd else Color(0.47, 0.47, 0.45), is_abandoned, 0.22)
+	var bay_col := _abandoned_tint(Color(0.24, 0.64, 0.78) if is_rd else (Color(0.32, 0.58, 0.76) if is_clean else Color(0.86, 0.74, 0.26)), is_abandoned, 0.26)
 
 	if local_lot_poly.size() >= 3:
-		_add_triangulated_poly_xz(st, local_lot_poly, 0.015, pad_col)
-		_add_polygon_perimeter_fence(st, local_lot_poly, 0.55, 0.18, fence_col, true)
+		mb.add_triangulated_poly_xz(local_lot_poly, 0.015, pad_col)
+		_mb_polygon_perimeter_fence(mb, local_lot_poly, 0.40 if is_rd else 0.55, 0.18, fence_col, true)
 	else:
-		_add_flat_quad(st, Vector2.ZERO, Vector2(w - 0.2, d - 0.2), 0.015, pad_col)
-		_add_box(st, Vector3(0.0, 0.28, hd - 0.2), Vector3(w - 0.4, 0.56, 0.18), fence_col)
-		_add_box(st, Vector3(-hw + 0.2, 0.28, 0.0), Vector3(0.18, 0.56, d - 0.4), fence_col)
-		_add_box(st, Vector3(hw - 0.2, 0.28, 0.0), Vector3(0.18, 0.56, d - 0.4), fence_col)
+		mb.add_flat_quad(Vector2.ZERO, Vector2(w - 0.2, d - 0.2), 0.015, pad_col)
+		mb.add_box(Vector3(0.0, 0.28, hd - 0.2), Vector3(w - 0.4, 0.56, 0.18), fence_col, 0.08)
+		mb.add_box(Vector3(-hw + 0.2, 0.28, 0.0), Vector3(0.18, 0.56, d - 0.4), fence_col, 0.08)
+		mb.add_box(Vector3(hw - 0.2, 0.28, 0.0), Vector3(0.18, 0.56, d - 0.4), fence_col, 0.08)
 
 	var wall_palette := CLEAN_IND_WALLS if is_clean else IND_WALLS
 	var roof_palette := CLEAN_IND_ROOFS if is_clean else IND_ROOFS
 	var wall_col: Color = _abandoned_tint(wall_palette[rng.randi_range(0, wall_palette.size() - 1)], is_abandoned, 0.30)
 	var roof_col: Color = _abandoned_tint(roof_palette[rng.randi_range(0, roof_palette.size() - 1)], is_abandoned, 0.34)
+	var rd_wall := _abandoned_tint(Color(0.93, 0.95, 0.97), is_abandoned, 0.30)
+	var rd_glass := _abandoned_tint(Color(0.24, 0.58, 0.80), is_abandoned, 0.32)
+	var ind_glass := _abandoned_tint(Color(0.30, 0.46, 0.58), is_abandoned, 0.34)
+	var trim_col := _abandoned_tint(Color(0.86, 0.87, 0.89), is_abandoned, 0.24)
+	var roof_deck_col := _abandoned_tint(Color(0.68, 0.70, 0.72), is_abandoned, 0.24)
 
-	var apron_d := d * 0.28
+	var apron_d := d * 0.26
 	var apron_z := b_off.y - hd + apron_d * 0.5 + 0.1
-	_add_flat_quad(st, Vector2(b_off.x, apron_z), Vector2(w - 1.2, apron_d), 0.02, Color(0.32, 0.33, 0.35))
-	_add_flat_quad(st, Vector2(b_off.x - w * 0.18, apron_z + apron_d * 0.12), Vector2(2.4, apron_d * 0.55), 0.024, bay_col)
+	mb.add_flat_quad(Vector2(b_off.x, apron_z), Vector2(w - 1.2, apron_d), 0.02, Color(0.31, 0.33, 0.36))
+	mb.add_flat_quad(Vector2(b_off.x - w * 0.18, apron_z + apron_d * 0.12), Vector2(2.4, apron_d * 0.55), 0.024, bay_col)
+	if merge_count >= 2:
+		mb.add_flat_quad(Vector2(b_off.x + w * 0.16, apron_z + apron_d * 0.12), Vector2(2.4, apron_d * 0.55), 0.024, bay_col)
 
-	if merge_count == 1:
-		if is_rd:
-			# Grade 3: Clean-Tech R&D Lab Campus with Glass Atrium & Full Solar Roof
-			var hall_w := w * 0.74
-			var hall_d := d * 0.48
-			var hall_h := rng.randf_range(3.0, 3.6)
-			var hall_z := b_off.y + hd * 0.14
-			_add_flat_roof_box(st, Vector3(b_off.x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), _abandoned_tint(Color(0.92, 0.94, 0.96), is_abandoned, 0.30), roof_col)
-			_add_horizontal_bands(st, Vector3(b_off.x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), _abandoned_tint(Color(0.24, 0.52, 0.76), is_abandoned, 0.32), 1)
-			_add_solar_panels(st, Vector3(b_off.x, hall_h + 0.03, hall_z), Vector2(hall_w * 0.78, hall_d * 0.72), 2, 3, is_abandoned)
-
-		elif style_roll < 0.38:
-			# Sawtooth-Roof Factory (smokeless & solar-equipped in Grade 2+)
-			var hall_w := w * 0.66
-			var hall_d := d * 0.46
-			var hall_h := rng.randf_range(3.0, 3.8)
-			var hall_x := b_off.x - (0.0 if is_clean else w * 0.06)
-			var hall_z := b_off.y + hd * 0.14
-			_add_box(st, Vector3(hall_x, hall_h * 0.5, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col)
-			_add_sawtooth_roof(st, Vector3(hall_x, hall_h, hall_z), Vector3(hall_w + 0.16, 0.95, hall_d + 0.16), roof_col, 3, is_abandoned)
-
-			if not is_clean:
+	if grade == 1:
+		# === GRADE 1: HEAVY MANUFACTURING ===
+		if merge_count == 1:
+			if style_roll < 0.38:
+				# Sawtooth-Roof Heavy Factory w/ Clerestory Windows & Brick Smokestack
+				var hall_w := w * 0.66
+				var hall_d := d * 0.46
+				var hall_h := rng.randf_range(3.0, 3.8)
+				var hall_x := b_off.x - w * 0.06
+				var hall_z := b_off.y + hd * 0.14
+				mb.add_box(Vector3(hall_x, hall_h * 0.5, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, 0.10)
+				mb.add_window_grid(Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), 1, 1.80, 1.05, 0.85, 1.55, 0.35, ind_glass, trim_col)
+				_mb_sawtooth_roof(mb, Vector3(hall_x, hall_h, hall_z), Vector3(hall_w + 0.18, 0.98, hall_d + 0.18), roof_col, 3, is_abandoned)
 				var stack_x := hall_x + hall_w * 0.5 + 1.05
-				_add_cylinder(st, Vector3(stack_x, 0.02, hall_z + hall_d * 0.15), 0.55, hall_h * 1.55, _abandoned_tint(Color(0.68, 0.36, 0.28), is_abandoned, 0.28), Color(0.22, 0.23, 0.25), 12)
+				mb.add_cylinder(Vector3(stack_x, 0.02, hall_z + hall_d * 0.15), 0.55, hall_h * 1.60, _abandoned_tint(Color(0.68, 0.36, 0.28), is_abandoned, 0.28), Color(0.22, 0.23, 0.25), 12)
+			elif style_roll < 0.72:
+				# Workshop & Shipping Container Yard
+				var hall_w := w * 0.48
+				var hall_d := d * 0.46
+				var hall_h := rng.randf_range(2.8, 3.5)
+				var hall_x := b_off.x - w * 0.18
+				var hall_z := b_off.y + hd * 0.14
+				mb.add_box(Vector3(hall_x, hall_h * 0.5, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, 0.10)
+				mb.add_window_grid(Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), 1, 1.65, 0.92, 0.75, 1.45, 0.32, ind_glass, trim_col, true)
+				mb.add_garage_door(Vector3(hall_x, 0.02, hall_z - hall_d * 0.5), Vector3(0.0, 0.0, -1.0), minf(2.0, hall_w * 0.48), 1.95, Color(0.36, 0.38, 0.42), trim_col)
+				mb.add_gable_roof(Vector3(hall_x, hall_h, hall_z), Vector3(hall_w + 0.32, 0.88, hall_d + 0.32), roof_col, false, trim_col, false, wall_col)
 
-		elif style_roll < 0.72:
-			# Workshop & Shipping Container Yard
-			var hall_w := w * 0.48
-			var hall_d := d * 0.46
-			var hall_h := rng.randf_range(2.8, 3.5)
-			var hall_x := b_off.x - w * 0.18
-			var hall_z := b_off.y + hd * 0.14
-			_add_box(st, Vector3(hall_x, hall_h * 0.5, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col)
-			if is_clean:
-				_add_flat_roof_box(st, Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, roof_col)
-				_add_solar_panels(st, Vector3(hall_x, hall_h + 0.03, hall_z), Vector2(hall_w * 0.74, hall_d * 0.70), 2, 2, is_abandoned)
+				var yard_x := b_off.x + w * 0.22
+				var c_w := clampf(w * 0.22, 1.3, 1.9)
+				var c_d := clampf(d * 0.26, 2.4, 3.6)
+				for row in range(2):
+					var cz := b_off.y + hd * 0.02 + float(row) * (c_d + 0.45)
+					if cz + c_d * 0.5 <= b_off.y + hd - 0.35:
+						var c1: Color = _abandoned_tint(CONTAINER_COLORS[(row + rng.randi()) % CONTAINER_COLORS.size()], is_abandoned, 0.26)
+						mb.add_box(Vector3(yard_x, 0.55, cz), Vector3(c_w, 1.05, c_d), c1, 0.08)
+						if row == 0 and not is_abandoned:
+							var c2: Color = CONTAINER_COLORS[(row + 1 + rng.randi()) % CONTAINER_COLORS.size()]
+							mb.add_box(Vector3(yard_x, 1.60, cz), Vector3(c_w, 1.05, c_d), c2, 0.08)
 			else:
-				_add_gable_roof(st, Vector3(hall_x, hall_h, hall_z), Vector3(hall_w + 0.24, 0.85, hall_d + 0.24), roof_col, false)
+				# Industrial Storage Tank Depot
+				var pump_w := w * 0.34
+				var pump_d := d * 0.36
+				var pump_h := rng.randf_range(2.5, 3.1)
+				var pump_x := b_off.x - w * 0.24
+				var pump_z := b_off.y + hd * 0.16
+				mb.add_parapet_box(Vector3(pump_x, 0.0, pump_z), Vector3(pump_w, pump_h, pump_d), wall_col, roof_deck_col, roof_col, 0.24, 0.18, 0.10)
+				mb.add_window_grid(Vector3(pump_x, 0.0, pump_z), Vector3(pump_w, pump_h, pump_d), 1, 1.50, 0.80, 0.78, 1.15, 0.30, ind_glass, trim_col)
 
-			var yard_x := b_off.x + w * 0.22
-			var c_w := clampf(w * 0.22, 1.3, 1.9)
-			var c_d := clampf(d * 0.26, 2.4, 3.6)
-			for row in range(2):
-				var cz := b_off.y + hd * 0.02 + float(row) * (c_d + 0.45)
-				if cz + c_d * 0.5 <= b_off.y + hd - 0.35:
-					var c1: Color = _abandoned_tint(CONTAINER_COLORS[(row + rng.randi()) % CONTAINER_COLORS.size()], is_abandoned, 0.26)
-					_add_box(st, Vector3(yard_x, 0.55, cz), Vector3(c_w, 1.05, c_d), c1)
-					if row == 0 and not is_abandoned:
-						var c2: Color = CONTAINER_COLORS[(row + 1 + rng.randi()) % CONTAINER_COLORS.size()]
-						_add_box(st, Vector3(yard_x, 1.60, cz), Vector3(c_w, 1.05, c_d), c2)
-
+				var berm_w := w * 0.44
+				var berm_d := d * 0.48
+				var berm_x := b_off.x + w * 0.18
+				var berm_z := b_off.y + hd * 0.12
+				mb.add_flat_quad(Vector2(berm_x, berm_z), Vector2(berm_w, berm_d), 0.022, Color(0.58, 0.59, 0.58))
+				var tank_r := minf(0.82, berm_w * 0.22)
+				for t_i in range(3):
+					var tx := berm_x + (-0.24 if t_i == 0 else 0.24) * berm_w
+					var tz := berm_z + (-0.22 if t_i < 2 else 0.24) * berm_d
+					mb.add_cylinder(Vector3(tx, 0.025, tz), tank_r, pump_h * 1.15, _abandoned_tint(Color(0.86, 0.87, 0.88), is_abandoned, 0.26), _abandoned_tint(Color(0.70, 0.72, 0.74), is_abandoned, 0.26), 14)
 		else:
-			# Storage Tank / Clean Battery Storage Depot
-			var pump_w := w * 0.34
-			var pump_d := d * 0.36
-			var pump_h := rng.randf_range(2.4, 3.0)
-			var pump_x := b_off.x - w * 0.24
-			var pump_z := b_off.y + hd * 0.16
-			_add_flat_roof_box(st, Vector3(pump_x, 0.0, pump_z), Vector3(pump_w, pump_h, pump_d), wall_col, roof_col)
-			if is_clean:
-				_add_solar_panels(st, Vector3(pump_x, pump_h + 0.03, pump_z), Vector2(pump_w * 0.75, pump_d * 0.75), 1, 2, is_abandoned)
+			if style_roll >= 0.38 and style_roll < 0.72:
+				# Freight & Logistics Warehouse
+				var hall_w := w * 0.82
+				var hall_d := d * 0.44
+				var hall_h := rng.randf_range(3.3, 4.0)
+				var hall_z := b_off.y + hd * 0.15
+				mb.add_parapet_box(Vector3(b_off.x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, roof_deck_col, roof_col, 0.28, 0.22, 0.10)
+				mb.add_window_grid(Vector3(b_off.x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), 1, 2.1, 1.15, 0.72, 2.25, 0.35, ind_glass, trim_col)
+				_mb_hvac_units(mb, Vector3(b_off.x, hall_h, hall_z), Vector2(hall_w * 0.78, hall_d * 0.68), rng, 3)
 
-			var berm_w := w * 0.44
-			var berm_d := d * 0.48
-			var berm_x := b_off.x + w * 0.18
-			var berm_z := b_off.y + hd * 0.12
-			_add_flat_quad(st, Vector2(berm_x, berm_z), Vector2(berm_w, berm_d), 0.022, Color(0.56, 0.57, 0.56))
-			var tank_r := minf(0.82, berm_w * 0.22)
-			for t_i in range(3):
-				var tx := berm_x + (-0.24 if t_i == 0 else 0.24) * berm_w
-				var tz := berm_z + (-0.22 if t_i < 2 else 0.24) * berm_d
-				_add_cylinder(st, Vector3(tx, 0.025, tz), tank_r, pump_h * 1.15, _abandoned_tint(Color(0.84, 0.85, 0.86), is_abandoned, 0.26), _abandoned_tint(Color(0.68, 0.70, 0.72), is_abandoned, 0.26), 14)
-	else:
-		_add_flat_quad(st, Vector2(b_off.x + w * 0.16, apron_z + apron_d * 0.12), Vector2(2.4, apron_d * 0.55), 0.024, bay_col)
+				var off_w := minf(4.2, hall_w * 0.26)
+				var off_d := d * 0.20
+				var off_x := b_off.x - hall_w * 0.5 + off_w * 0.5
+				var off_z := hall_z - hall_d * 0.5 - off_d * 0.5 + 0.1
+				mb.add_parapet_box(Vector3(off_x, 0.0, off_z), Vector3(off_w, hall_h * 0.82, off_d), wall_col.lightened(0.04), roof_deck_col, _abandoned_tint(Color(0.28, 0.46, 0.68), is_abandoned, 0.32), 0.22, 0.18, 0.10)
+				mb.add_window_grid(Vector3(off_x, 0.0, off_z), Vector3(off_w, hall_h * 0.82, off_d), 1, 1.35, 0.74, 0.86, 0.95, 0.32, ind_glass, trim_col)
 
-		if is_rd or (style_roll >= 0.38 and style_roll < 0.72):
-			# Freight & Logistics / Clean-Tech R&D Distribution Hub
-			var hall_w := w * 0.82
-			var hall_d := d * 0.44
-			var hall_h := rng.randf_range(3.3, 4.0)
-			var hall_z := b_off.y + hd * 0.15
-			var hub_wall := _abandoned_tint(Color(0.92, 0.94, 0.96), is_abandoned, 0.30) if is_rd else wall_col
-			_add_flat_roof_box(st, Vector3(b_off.x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), hub_wall, roof_col)
-			if is_rd:
-				_add_horizontal_bands(st, Vector3(b_off.x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), _abandoned_tint(Color(0.24, 0.52, 0.76), is_abandoned, 0.32), 1)
-				_add_solar_panels(st, Vector3(b_off.x, hall_h + 0.03, hall_z), Vector2(hall_w * 0.82, hall_d * 0.74), 2, 5, is_abandoned)
-			elif is_clean:
-				_add_solar_panels(st, Vector3(b_off.x, hall_h + 0.03, hall_z), Vector2(hall_w * 0.76, hall_d * 0.68), 2, 4, is_abandoned)
+				var bay_count := clampi(int((hall_w - off_w) / 2.6), 3, 6)
+				var start_bx := off_x + off_w * 0.5 + 1.4
+				for b_i in range(bay_count):
+					var bx := start_bx + float(b_i) * 2.4
+					if bx + 0.9 > b_off.x + hall_w * 0.5 - 0.5:
+						break
+					mb.add_garage_door(Vector3(bx, 0.02, hall_z - hall_d * 0.5), Vector3(0.0, 0.0, -1.0), 1.5, 2.05, Color(0.32, 0.34, 0.37), trim_col)
+					if rng.randf() < 0.55 and not is_abandoned:
+						mb.add_box(Vector3(bx, 0.95, hall_z - hall_d * 0.5 - 1.85), Vector3(1.25, 1.5, 3.2), Color(0.92, 0.92, 0.90), 0.08)
+			elif style_roll >= 0.72:
+				# Heavy Processing & Refinery Complex
+				var hall_w := w * 0.44
+				var hall_d := d * 0.42
+				var hall_h := rng.randf_range(3.2, 4.0)
+				var hall_x := b_off.x - w * 0.18
+				var hall_z := b_off.y + hd * 0.16
+				mb.add_parapet_box(Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, roof_deck_col, roof_col, 0.26, 0.20, 0.10)
+				mb.add_window_grid(Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), 1, 1.75, 0.96, 0.80, 1.75, 0.36, ind_glass, trim_col)
+
+				var right_x := b_off.x + w * 0.20
+				mb.add_cylinder(Vector3(right_x - 1.3, 0.02, hall_z - 0.6), 0.75, hall_h * 1.75, _abandoned_tint(Color(0.76, 0.78, 0.80), is_abandoned, 0.28), _abandoned_tint(Color(0.55, 0.58, 0.62), is_abandoned, 0.28), 14)
+				mb.add_cylinder(Vector3(right_x + 0.9, 0.02, hall_z - 0.8), 0.58, hall_h * 1.95, _abandoned_tint(Color(0.72, 0.74, 0.77), is_abandoned, 0.28), _abandoned_tint(Color(0.55, 0.58, 0.62), is_abandoned, 0.28), 14)
+				mb.add_cylinder(Vector3(right_x - 0.2, 0.02, hall_z + 1.4), 1.15, hall_h * 0.95, _abandoned_tint(Color(0.84, 0.84, 0.82), is_abandoned, 0.28), _abandoned_tint(Color(0.68, 0.70, 0.72), is_abandoned, 0.28), 16)
+				mb.add_box(Vector3(b_off.x + w * 0.04, hall_h * 0.72, hall_z - 0.6), Vector3(w * 0.28, 0.42, 0.55), _abandoned_tint(Color(0.56, 0.58, 0.60), is_abandoned, 0.26), 0.08)
 			else:
-				_add_hvac_units(st, Vector3(b_off.x, hall_h, hall_z), Vector2(hall_w * 0.8, hall_d * 0.7), rng, 3)
+				# Heavy Manufacturing Plant w/ Twin Smokestacks & Silos
+				var hall_w := w * 0.68
+				var hall_d := d * 0.44
+				var hall_h := rng.randf_range(3.4, 4.4)
+				var hall_x := b_off.x - w * 0.08
+				var hall_z := b_off.y + hd * 0.14
+				mb.add_box(Vector3(hall_x, hall_h * 0.5, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, 0.10)
+				mb.add_window_grid(Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), 1, 1.90, 1.05, 0.85, 1.85, 0.36, ind_glass, trim_col)
+				mb.add_gable_roof(Vector3(hall_x, hall_h, hall_z), Vector3(hall_w + 0.30, 0.95, hall_d + 0.30), roof_col, true, trim_col, false, wall_col)
+				_mb_hvac_units(mb, Vector3(hall_x, hall_h + 0.45, hall_z), Vector2(hall_w * 0.7, hall_d * 0.5), rng, 2)
 
-			var off_w := minf(4.2, hall_w * 0.26)
-			var off_d := d * 0.20
-			var off_x := b_off.x - hall_w * 0.5 + off_w * 0.5
-			var off_z := hall_z - hall_d * 0.5 - off_d * 0.5 + 0.1
-			_add_flat_roof_box(st, Vector3(off_x, 0.0, off_z), Vector3(off_w, hall_h * 0.82, off_d), hub_wall.lightened(0.04), _abandoned_tint(Color(0.28, 0.46, 0.68), is_abandoned, 0.32))
+				var annex_w := hall_w * 0.58
+				var annex_d := d * 0.20
+				var annex_h := hall_h * 0.72
+				var annex_z := hall_z - hall_d * 0.5 - annex_d * 0.5 - 0.15
+				mb.add_box(Vector3(hall_x - hall_w * 0.12, annex_h * 0.5, annex_z), Vector3(annex_w, annex_h, annex_d), wall_col.darkened(0.05), 0.10)
+				_mb_sawtooth_roof(mb, Vector3(hall_x - hall_w * 0.12, annex_h, annex_z), Vector3(annex_w, 0.68, annex_d), roof_col.darkened(0.06), 3, is_abandoned)
 
-			var bay_count := clampi(int((hall_w - off_w) / 2.6), 3, 6)
-			var start_bx := off_x + off_w * 0.5 + 1.4
-			for b_i in range(bay_count):
-				var bx := start_bx + float(b_i) * 2.4
-				if bx + 0.9 > b_off.x + hall_w * 0.5 - 0.5:
-					break
-				_add_box(st, Vector3(bx, 1.15, hall_z - hall_d * 0.5 - 0.04), Vector3(1.5, 2.1, 0.10), Color(0.32, 0.34, 0.37))
-				if rng.randf() < 0.55 and not is_abandoned:
-					_add_box(st, Vector3(bx, 0.95, hall_z - hall_d * 0.5 - 1.85), Vector3(1.25, 1.5, 3.2), Color(0.92, 0.92, 0.90))
-
-		elif style_roll >= 0.72:
-			# Processing & Refinery Complex
-			var hall_w := w * 0.44
-			var hall_d := d * 0.42
-			var hall_h := rng.randf_range(3.2, 4.0)
-			var hall_x := b_off.x - w * 0.18
-			var hall_z := b_off.y + hd * 0.16
-			_add_flat_roof_box(st, Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, roof_col)
-			if is_clean:
-				_add_solar_panels(st, Vector3(hall_x, hall_h + 0.03, hall_z), Vector2(hall_w * 0.76, hall_d * 0.72), 2, 3, is_abandoned)
-
-			var right_x := b_off.x + w * 0.20
-			_add_cylinder(st, Vector3(right_x - 1.3, 0.02, hall_z - 0.6), 0.75, hall_h * 1.75, _abandoned_tint(Color(0.76, 0.78, 0.80), is_abandoned, 0.28), _abandoned_tint(Color(0.55, 0.58, 0.62), is_abandoned, 0.28), 14)
-			_add_cylinder(st, Vector3(right_x + 0.9, 0.02, hall_z - 0.8), 0.58, hall_h * 1.95, _abandoned_tint(Color(0.72, 0.74, 0.77), is_abandoned, 0.28), _abandoned_tint(Color(0.55, 0.58, 0.62), is_abandoned, 0.28), 14)
-			_add_cylinder(st, Vector3(right_x - 0.2, 0.02, hall_z + 1.4), 1.15, hall_h * 0.95, _abandoned_tint(Color(0.84, 0.84, 0.82), is_abandoned, 0.28), _abandoned_tint(Color(0.68, 0.70, 0.72), is_abandoned, 0.28), 16)
-			_add_box(st, Vector3(b_off.x + w * 0.04, hall_h * 0.72, hall_z - 0.6), Vector3(w * 0.28, 0.42, 0.55), _abandoned_tint(Color(0.56, 0.58, 0.60), is_abandoned, 0.26))
-
-		else:
-			# Manufacturing Plant (solar-retrofitted & smokeless in Grade 2+)
-			var hall_w := w * 0.68
-			var hall_d := d * 0.44
-			var hall_h := rng.randf_range(3.4, 4.4)
-			var hall_x := b_off.x - w * 0.08
-			var hall_z := b_off.y + hd * 0.14
-
-			if is_clean:
-				_add_flat_roof_box(st, Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, roof_col)
-				_add_solar_panels(st, Vector3(hall_x, hall_h + 0.03, hall_z), Vector2(hall_w * 0.78, hall_d * 0.72), 2, 4, is_abandoned)
-			else:
-				_add_box(st, Vector3(hall_x, hall_h * 0.5, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col)
-				_add_gable_roof(st, Vector3(hall_x, hall_h, hall_z), Vector3(hall_w + 0.25, 0.95, hall_d + 0.25), roof_col, true)
-				_add_hvac_units(st, Vector3(hall_x, hall_h + 0.45, hall_z), Vector2(hall_w * 0.7, hall_d * 0.5), rng, 2)
-
-			var annex_w := hall_w * 0.58
-			var annex_d := d * 0.20
-			var annex_h := hall_h * 0.72
-			var annex_z := hall_z - hall_d * 0.5 - annex_d * 0.5 - 0.15
-			_add_box(st, Vector3(hall_x - hall_w * 0.12, annex_h * 0.5, annex_z), Vector3(annex_w, annex_h, annex_d), wall_col.darkened(0.05))
-			_add_sawtooth_roof(st, Vector3(hall_x - hall_w * 0.12, annex_h, annex_z), Vector3(annex_w, 0.65, annex_d), roof_col.darkened(0.06), 3, is_abandoned)
-
-			if not is_clean:
 				for st_i in range(2):
 					var sx := hall_x - hall_w * 0.36 + float(st_i) * 1.4
-					_add_cylinder(st, Vector3(sx, 0.02, hall_z + hall_d * 0.5 + 0.55), 0.48, hall_h * 1.55, _abandoned_tint(Color(0.68, 0.36, 0.28), is_abandoned, 0.28), Color(0.22, 0.23, 0.25), 12)
+					mb.add_cylinder(Vector3(sx, 0.02, hall_z + hall_d * 0.5 + 0.55), 0.48, hall_h * 1.55, _abandoned_tint(Color(0.68, 0.36, 0.28), is_abandoned, 0.28), Color(0.22, 0.23, 0.25), 12)
 
-			var silo_x := hall_x + hall_w * 0.5 + 1.45
-			var silo_col := _abandoned_tint(Color(0.76, 0.77, 0.79), is_abandoned, 0.28)
-			var silo_top := _abandoned_tint(Color(0.62, 0.64, 0.66), is_abandoned, 0.28)
-			for s in range(3):
-				var sz := hall_z - hall_d * 0.32 + float(s) * 2.25
-				_add_cylinder(st, Vector3(silo_x, 0.02, sz), 0.85, hall_h * 1.15, silo_col, silo_top, 12)
+				var silo_x := hall_x + hall_w * 0.5 + 1.45
+				var silo_col := _abandoned_tint(Color(0.76, 0.77, 0.79), is_abandoned, 0.28)
+				var silo_top := _abandoned_tint(Color(0.62, 0.64, 0.66), is_abandoned, 0.28)
+				for s in range(3):
+					var sz := hall_z - hall_d * 0.32 + float(s) * 2.25
+					mb.add_cylinder(Vector3(silo_x, 0.02, sz), 0.85, hall_h * 1.15, silo_col, silo_top, 12)
+
+	elif grade == 2:
+		# === GRADE 2: MODERN LIGHT INDUSTRY (SMOKELESS + SOLAR) ===
+		if merge_count == 1:
+			if style_roll < 0.36:
+				# Smokeless Sawtooth Mill w/ Glossy Skylights & Solar Canopy
+				var hall_w := w * 0.72
+				var hall_d := d * 0.48
+				var hall_h := rng.randf_range(3.3, 4.0)
+				var hall_z := b_off.y + hd * 0.14
+				mb.add_box(Vector3(b_off.x, hall_h * 0.5, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, 0.10)
+				mb.add_window_grid(Vector3(b_off.x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), 1, 1.70, 1.0, 0.82, 1.70, 0.35, rd_glass, trim_col)
+				_mb_sawtooth_roof(mb, Vector3(b_off.x, hall_h, hall_z), Vector3(hall_w + 0.18, 0.98, hall_d + 0.18), roof_col, 3, is_abandoned)
+				var can_z := hall_z - hall_d * 0.5 - 1.1
+				mb.add_parapet_box(Vector3(b_off.x, 0.0, can_z), Vector3(hall_w * 0.56, 2.2, 1.8), wall_col.lightened(0.04), roof_deck_col, roof_col, 0.20, 0.16, 0.08)
+				_mb_solar_panels(mb, Vector3(b_off.x, 2.23, can_z), Vector2(hall_w * 0.48, 1.4), 1, 3, is_abandoned)
+			elif style_roll < 0.70:
+				# Modern Solar Fabrication Workshop + Container Yard
+				var hall_w := w * 0.52
+				var hall_d := d * 0.48
+				var hall_h := rng.randf_range(3.2, 3.9)
+				var hall_x := b_off.x - w * 0.16
+				var hall_z := b_off.y + hd * 0.14
+				mb.add_parapet_box(Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, roof_deck_col, roof_col, 0.26, 0.20, 0.10)
+				mb.add_window_grid(Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), 1, 1.55, 0.90, 0.82, 1.75, 0.35, rd_glass, trim_col)
+				_mb_solar_panels(mb, Vector3(hall_x, hall_h + 0.03, hall_z), Vector2(hall_w * 0.74, hall_d * 0.70), 2, 3, is_abandoned)
+
+				var yard_x := b_off.x + w * 0.24
+				var c_w := clampf(w * 0.20, 1.3, 1.85)
+				var c_d := clampf(d * 0.25, 2.4, 3.4)
+				for row in range(2):
+					var cz := b_off.y + hd * 0.02 + float(row) * (c_d + 0.45)
+					if cz + c_d * 0.5 <= b_off.y + hd - 0.35:
+						var c1: Color = _abandoned_tint(CONTAINER_COLORS[(row + rng.randi()) % CONTAINER_COLORS.size()], is_abandoned, 0.26)
+						mb.add_box(Vector3(yard_x, 0.55, cz), Vector3(c_w, 1.05, c_d), c1, 0.08)
+			else:
+				# Clean Battery & Energy Storage Depot (Domed Clean Storage + Solar)
+				var hall_w := w * 0.42
+				var hall_d := d * 0.44
+				var hall_h := rng.randf_range(3.2, 3.8)
+				var hall_x := b_off.x - w * 0.20
+				var hall_z := b_off.y + hd * 0.14
+				mb.add_parapet_box(Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, roof_deck_col, roof_col, 0.26, 0.20, 0.10)
+				mb.add_window_grid(Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), 1, 1.50, 0.86, 0.80, 1.60, 0.35, rd_glass, trim_col)
+				_mb_solar_panels(mb, Vector3(hall_x, hall_h + 0.03, hall_z), Vector2(hall_w * 0.74, hall_d * 0.72), 2, 2, is_abandoned)
+
+				var pad_x := b_off.x + w * 0.20
+				var pad_z := b_off.y + hd * 0.12
+				mb.add_flat_quad(Vector2(pad_x, pad_z), Vector2(w * 0.38, d * 0.46), 0.022, _abandoned_tint(Color(0.62, 0.66, 0.68), is_abandoned, 0.22))
+				var dome_r := minf(1.25, w * 0.14)
+				for dz_s: float in [-0.15, 0.16]:
+					var dz := pad_z + dz_s * d
+					mb.add_cylinder(Vector3(pad_x, 0.025, dz), dome_r, 2.4, rd_wall, rd_wall.lightened(0.04), 16)
+					mb.add_cone(Vector3(pad_x, 2.425, dz), dome_r + 0.04, 0.85, roof_col.lightened(0.08), 16)
+		else:
+			if style_roll < 0.36:
+				# Smokeless Solar Manufacturing Complex
+				var hall_w := w * 0.74
+				var hall_d := d * 0.46
+				var hall_h := rng.randf_range(3.6, 4.4)
+				var hall_x := b_off.x - w * 0.06
+				var hall_z := b_off.y + hd * 0.14
+				mb.add_parapet_box(Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, roof_deck_col, roof_col, 0.28, 0.22, 0.10)
+				mb.add_window_grid(Vector3(hall_x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), 1, 1.85, 1.10, 0.88, 2.05, 0.36, rd_glass, trim_col)
+				_mb_solar_panels(mb, Vector3(hall_x, hall_h + 0.03, hall_z), Vector2(hall_w * 0.78, hall_d * 0.72), 2, 5, is_abandoned)
+
+				var silo_x := hall_x + hall_w * 0.5 + 1.35
+				for s in range(3):
+					var sz := hall_z - hall_d * 0.30 + float(s) * 2.2
+					mb.add_cylinder(Vector3(silo_x, 0.02, sz), 0.82, hall_h * 1.05, rd_wall, roof_col.lightened(0.08), 14)
+			elif style_roll < 0.70:
+				# Solar-Equipped Logistics & Distribution Hub
+				var hall_w := w * 0.82
+				var hall_d := d * 0.44
+				var hall_h := rng.randf_range(3.6, 4.3)
+				var hall_z := b_off.y + hd * 0.15
+				mb.add_parapet_box(Vector3(b_off.x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, roof_deck_col, roof_col, 0.28, 0.22, 0.10)
+				mb.add_window_grid(Vector3(b_off.x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), 1, 2.0, 1.15, 0.76, 2.35, 0.35, rd_glass, trim_col)
+				_mb_solar_panels(mb, Vector3(b_off.x, hall_h + 0.03, hall_z), Vector2(hall_w * 0.76, hall_d * 0.68), 2, 5, is_abandoned)
+
+				var off_w := minf(4.6, hall_w * 0.26)
+				var off_d := d * 0.22
+				var off_x := b_off.x - hall_w * 0.5 + off_w * 0.5
+				var off_z := hall_z - hall_d * 0.5 - off_d * 0.5 + 0.1
+				mb.add_parapet_box(Vector3(off_x, 0.0, off_z), Vector3(off_w, hall_h * 0.86, off_d), wall_col.lightened(0.05), roof_deck_col, _abandoned_tint(Color(0.28, 0.46, 0.68), is_abandoned, 0.32), 0.24, 0.18, 0.10)
+				mb.add_window_grid(Vector3(off_x, 0.0, off_z), Vector3(off_w, hall_h * 0.86, off_d), 2, 1.35, 0.76, 0.78, 0.55, 0.30, rd_glass, trim_col)
+
+				var bay_count := clampi(int((hall_w - off_w) / 2.6), 3, 6)
+				var start_bx := off_x + off_w * 0.5 + 1.4
+				for b_i in range(bay_count):
+					var bx := start_bx + float(b_i) * 2.4
+					if bx + 0.9 > b_off.x + hall_w * 0.5 - 0.5:
+						break
+					mb.add_garage_door(Vector3(bx, 0.02, hall_z - hall_d * 0.5), Vector3(0.0, 0.0, -1.0), 1.5, 2.05, Color(0.32, 0.34, 0.37), trim_col)
+					if rng.randf() < 0.55 and not is_abandoned:
+						mb.add_box(Vector3(bx, 0.95, hall_z - hall_d * 0.5 - 1.85), Vector3(1.25, 1.5, 3.2), Color(0.92, 0.92, 0.90), 0.08)
+			else:
+				# Automated Clean Assembly Facility (Twin Steel Halls + Glass Sky-Conveyor + Solar)
+				var hall_w := w * 0.38
+				var hall_d := d * 0.48
+				var hall_h := rng.randf_range(3.8, 4.6)
+				var hall_z := b_off.y + hd * 0.14
+				for s: float in [-1.0, 1.0]:
+					var hx := b_off.x + s * (w * 0.24)
+					mb.add_parapet_box(Vector3(hx, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), wall_col, roof_deck_col, roof_col, 0.26, 0.20, 0.10)
+					mb.add_window_grid(Vector3(hx, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), 1, 1.65, 0.96, 0.86, 2.10, 0.38, rd_glass, trim_col)
+					_mb_solar_panels(mb, Vector3(hx, hall_h + 0.03, hall_z), Vector2(hall_w * 0.74, hall_d * 0.70), 2, 3, is_abandoned)
+				var span := w * 0.48 - hall_w + 0.4
+				mb.add_curtain_wall_tier(Vector3(b_off.x, hall_h * 0.52, hall_z), Vector3(span, 1.35, 2.2), rd_glass, rd_wall, 1, 1.25, 0.16, 0, true)
+
+	else:
+		# === GRADE 3: CLEAN-TECH & R&D CAMPUS (GLOSSY CURTAIN-WALL LABS) ===
+		var green_col := Color(0.36, 0.35, 0.21) if is_abandoned else Color(0.38, 0.60, 0.26)
+		if merge_count == 1:
+			if style_roll < 0.50:
+				# Glass Atrium R&D Lab
+				var hall_w := w * 0.76
+				var hall_d := d * 0.50
+				var hall_h := rng.randf_range(4.2, 4.9)
+				var hall_z := b_off.y + hd * 0.14
+				mb.add_curtain_wall_tier(Vector3(b_off.x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), rd_glass, rd_wall, 3, 1.25, 0.30, 1, true)
+				_mb_solar_panels(mb, Vector3(b_off.x, hall_h + 0.03, hall_z), Vector2(hall_w * 0.74, hall_d * 0.68), 2, 3, is_abandoned)
+				_mb_rooftop_penthouse(mb, Vector3(b_off.x - hall_w * 0.24, hall_h, hall_z), Vector3(hall_w * 0.28, 1.15, hall_d * 0.44), rd_wall, roof_deck_col, rd_glass)
+				mb.add_flat_quad(Vector2(b_off.x, hall_z - hall_d * 0.5 - 0.85), Vector2(hall_w * 0.55, 1.2), 0.023, green_col)
+			else:
+				# 2-Story Tech Innovation Hub w/ Glossy Skylight Dome & Solar Wing
+				var hall_w := w * 0.74
+				var hall_d := d * 0.48
+				var h1 := rng.randf_range(3.2, 3.6)
+				var h2 := rng.randf_range(2.3, 2.8)
+				var hall_z := b_off.y + hd * 0.14
+				mb.add_curtain_wall_tier(Vector3(b_off.x, 0.0, hall_z), Vector3(hall_w, h1, hall_d), rd_glass, rd_wall, 2, 1.22, 0.28, 1, true)
+
+				var wing_w := hall_w * 0.62
+				var wing_d := hall_d * 0.72
+				mb.add_curtain_wall_tier(Vector3(b_off.x - hall_w * 0.14, h1, hall_z), Vector3(wing_w, h2, wing_d), rd_glass.lightened(0.06), rd_wall, 2, 1.18, 0.24, 0, true)
+				_mb_solar_panels(mb, Vector3(b_off.x - hall_w * 0.14, h1 + h2 + 0.03, hall_z), Vector2(wing_w * 0.72, wing_d * 0.66), 2, 2, is_abandoned)
+
+				# Glossy glass skylight dome on lower terrace wing
+				var dome_x := b_off.x + hall_w * 0.30
+				var dome_r := minf(1.35, hall_w * 0.16)
+				mb.add_cylinder(Vector3(dome_x, h1, hall_z), dome_r, 0.52, rd_wall, rd_glass, 14)
+				mb.add_cone(
+					Vector3(dome_x, h1 + 0.52, hall_z),
+					dome_r,
+					0.98,
+					rd_glass.lightened(0.10),
+					14,
+					ArchMeshBuilder.SurfaceKind.OPAQUE if is_abandoned else ArchMeshBuilder.SurfaceKind.GLASS
+				)
+		else:
+			if style_roll < 0.50:
+				# Clean-Tech Robotics & R&D Distribution Campus
+				var hall_w := w * 0.84
+				var hall_d := d * 0.46
+				var hall_h := rng.randf_range(4.3, 5.0)
+				var hall_z := b_off.y + hd * 0.15
+				mb.add_parapet_box(Vector3(b_off.x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), rd_wall, roof_deck_col, roof_col, 0.28, 0.22, 0.09)
+				mb.add_window_grid(Vector3(b_off.x, 0.0, hall_z), Vector3(hall_w, hall_h, hall_d), 2, 1.60, 0.98, 0.92, 1.15, 0.40, rd_glass, rd_wall)
+				_mb_solar_panels(mb, Vector3(b_off.x, hall_h + 0.03, hall_z), Vector2(hall_w * 0.80, hall_d * 0.72), 2, 6, is_abandoned)
+
+				# 2-story glass curtain-wall R&D headquarters annex at front-left
+				var off_w := minf(5.4, hall_w * 0.28)
+				var off_d := d * 0.24
+				var off_x := b_off.x - hall_w * 0.5 + off_w * 0.5
+				var off_z := hall_z - hall_d * 0.5 - off_d * 0.5 + 0.1
+				var off_h := hall_h + 1.20
+				mb.add_curtain_wall_tier(Vector3(off_x, 0.0, off_z), Vector3(off_w, off_h, off_d), rd_glass.lightened(0.05), rd_wall, 4, 1.15, 0.26, 2, true)
+
+				var bay_count := clampi(int((hall_w - off_w) / 2.6), 3, 6)
+				var start_bx := off_x + off_w * 0.5 + 1.4
+				for b_i in range(bay_count):
+					var bx := start_bx + float(b_i) * 2.4
+					if bx + 0.9 > b_off.x + hall_w * 0.5 - 0.5:
+						break
+					mb.add_garage_door(Vector3(bx, 0.02, hall_z - hall_d * 0.5), Vector3(0.0, 0.0, -1.0), 1.5, 2.05, Color(0.32, 0.34, 0.37), trim_col)
+					if rng.randf() < 0.50 and not is_abandoned:
+						mb.add_box(Vector3(bx, 0.95, hall_z - hall_d * 0.5 - 1.85), Vector3(1.25, 1.5, 3.2), Color(0.92, 0.92, 0.90), 0.08)
+			else:
+				# Dual-Wing Clean-Tech Research Campus w/ Curtain-Wall Skybridge & Green Courtyard
+				var wing_w := w * 0.34
+				var wing_d := d * 0.52
+				var wing_h := rng.randf_range(5.2, 6.2)
+				var wing_z := b_off.y + hd * 0.12
+				var offset_x := w * 0.25
+
+				mb.add_flat_quad(Vector2(b_off.x, wing_z), Vector2(maxf(2.4, offset_x * 2.0 - wing_w - 0.4), wing_d * 0.88), 0.022, green_col)
+				for s: float in [-1.0, 1.0]:
+					var wx := b_off.x + s * offset_x
+					mb.add_curtain_wall_tier(Vector3(wx, 0.0, wing_z), Vector3(wing_w, wing_h, wing_d), rd_glass, rd_wall, 4, 1.18, 0.30, 2, true)
+					_mb_solar_panels(mb, Vector3(wx, wing_h + 0.03, wing_z), Vector2(wing_w * 0.74, wing_d * 0.70), 2, 3, is_abandoned)
+
+				# Elevated glossy curtain-wall skybridge linking both research wings
+				var span := offset_x * 2.0 - wing_w + 0.35
+				mb.add_curtain_wall_tier(Vector3(b_off.x, wing_h * 0.52, wing_z), Vector3(span, 1.65, minf(2.6, wing_d * 0.36)), rd_glass.lightened(0.08), rd_wall, 1, 1.18, 0.18, 0, true)
 
 	if is_rd:
 		local_trees.append(Vector3(b_off.x - hw + 0.9, 0.0, b_off.y - hd + 0.9))
@@ -818,6 +1431,10 @@ static func _build_industrial(
 		if merge_count >= 2:
 			local_trees.append(Vector3(b_off.x - hw + 0.9, 0.0, b_off.y + hd - 0.9))
 			local_trees.append(Vector3(b_off.x + hw - 0.9, 0.0, b_off.y + hd - 0.9))
+	elif is_clean:
+		local_trees.append(Vector3(b_off.x - hw + 0.9, 0.0, b_off.y - hd + 0.9))
+		if merge_count >= 2:
+			local_trees.append(Vector3(b_off.x + hw - 0.9, 0.0, b_off.y - hd + 0.9))
 	elif rng.randf() < 0.5:
 		local_trees.append(Vector3(b_off.x - hw + 0.9, 0.0, b_off.y - hd + 0.9))
 
@@ -973,12 +1590,7 @@ static func generate_park(
 
 	st.generate_normals()
 	var mesh := st.commit()
-
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.88
-	mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-	mesh.surface_set_material(0, mat)
+	mesh.surface_set_material(0, RenderingAssets.get_building_opaque_material())
 
 	return {
 		"mesh": mesh,
@@ -1597,12 +2209,7 @@ static func generate_farm(
 
 	st.generate_normals()
 	var mesh := st.commit()
-
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.88
-	mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-	mesh.surface_set_material(0, mat)
+	mesh.surface_set_material(0, RenderingAssets.get_building_opaque_material())
 
 	return {
 		"mesh": mesh,
@@ -1682,6 +2289,135 @@ static func _add_horizontal_bands(
 		var frac := float(i + 1) / float(band_count + 1)
 		var by := base_center.y + dims.y * frac
 		_add_box(st, Vector3(base_center.x, by, base_center.z), Vector3(dims.x + 0.12, 0.22, dims.z + 0.12), band_col)
+
+
+static func _add_window_bands(
+	st: SurfaceTool,
+	base_center: Vector3,
+	dims: Vector3,
+	band_col: Color,
+	band_count: int,
+	band_height: float = 0.62,
+	pad_bottom: float = 0.35,
+	pad_top: float = 0.35
+) -> void:
+	var count := maxi(1, band_count)
+	var usable_h := maxf(0.4, dims.y - pad_bottom - pad_top)
+	var bh := minf(band_height, usable_h / float(count) * 0.58)
+	for i in range(count):
+		var frac := (float(i) + 0.5) / float(count)
+		var by := base_center.y + pad_bottom + usable_h * frac
+		_add_box(st, Vector3(base_center.x, by, base_center.z), Vector3(dims.x + 0.12, bh, dims.z + 0.12), band_col)
+
+
+static func _add_corner_fins(
+	st: SurfaceTool,
+	base_center: Vector3,
+	dims: Vector3,
+	fin_col: Color,
+	fin_size: float = 0.34
+) -> void:
+	var hx := maxf(0.2, dims.x * 0.5 - fin_size * 0.30)
+	var hz := maxf(0.2, dims.z * 0.5 - fin_size * 0.30)
+	var cy := base_center.y + dims.y * 0.5
+	for sx: float in [-1.0, 1.0]:
+		for sz: float in [-1.0, 1.0]:
+			_add_box(st, Vector3(base_center.x + sx * hx, cy, base_center.z + sz * hz), Vector3(fin_size, dims.y + 0.08, fin_size), fin_col)
+
+
+static func _add_balcony_stack(
+	st: SurfaceTool,
+	center_x: float,
+	wall_z: float,
+	z_sign: float,
+	width: float,
+	y_start: float,
+	y_step: float,
+	floors: int,
+	slab_col: Color,
+	rail_col: Color
+) -> void:
+	var bal_d := 0.52
+	var bz := wall_z + z_sign * (bal_d * 0.5)
+	var rail_z := wall_z + z_sign * (bal_d - 0.06)
+	for i in range(floors):
+		var by := y_start + float(i) * y_step
+		_add_box(st, Vector3(center_x, by, bz), Vector3(width, 0.14, bal_d), slab_col)
+		_add_box(st, Vector3(center_x, by + 0.28, rail_z), Vector3(width, 0.42, 0.08), rail_col)
+
+
+static func _add_rooftop_penthouse(
+	st: SurfaceTool,
+	roof_center: Vector3,
+	dims: Vector3,
+	wall_col: Color,
+	roof_col: Color,
+	glass_col: Color
+) -> void:
+	_add_flat_roof_box(st, roof_center, dims, wall_col, roof_col)
+	if dims.y >= 0.9:
+		_add_box(st, Vector3(roof_center.x, roof_center.y + dims.y * 0.52, roof_center.z), Vector3(dims.x + 0.10, minf(0.45, dims.y * 0.36), dims.z + 0.10), glass_col)
+
+
+static func _add_helipad_pad(
+	st: SurfaceTool,
+	center_xz: Vector2,
+	radius: float,
+	y: float,
+	is_abandoned: bool = false
+) -> void:
+	var pad_col := _abandoned_tint(Color(0.24, 0.26, 0.30), is_abandoned, 0.20)
+	var ring_col := _abandoned_tint(Color(0.92, 0.78, 0.24), is_abandoned, 0.35)
+	var r := maxf(0.9, radius)
+	_add_disc_xz(st, center_xz, r, y, pad_col, 18)
+	_add_disc_xz(st, center_xz, r * 0.84, y + 0.008, ring_col, 18)
+	_add_disc_xz(st, center_xz, r * 0.72, y + 0.016, pad_col, 18)
+	var bar_h := r * 0.85
+	var bar_w := maxf(0.14, r * 0.16)
+	var span := r * 0.52
+	_add_flat_quad(st, Vector2(center_xz.x - span * 0.5, center_xz.y), Vector2(bar_w, bar_h), y + 0.024, ring_col)
+	_add_flat_quad(st, Vector2(center_xz.x + span * 0.5, center_xz.y), Vector2(bar_w, bar_h), y + 0.024, ring_col)
+	_add_flat_quad(st, center_xz, Vector2(span, bar_w), y + 0.024, ring_col)
+
+
+static func _add_urban_plaza(
+	st: SurfaceTool,
+	center_xz: Vector2,
+	size_xz: Vector2,
+	y: float,
+	is_abandoned: bool = false
+) -> void:
+	var stone_col := _abandoned_tint(Color(0.80, 0.79, 0.75), is_abandoned, 0.22)
+	var accent_col := _abandoned_tint(Color(0.68, 0.69, 0.71), is_abandoned, 0.22)
+	var planter_col := _abandoned_tint(Color(0.62, 0.61, 0.58), is_abandoned, 0.20)
+	var turf_col := Color(0.36, 0.35, 0.21) if is_abandoned else Color(0.30, 0.56, 0.24)
+	_add_flat_quad(st, center_xz, size_xz, y, stone_col)
+	if size_xz.x >= 3.2 and size_xz.y >= 1.6:
+		_add_flat_quad(st, center_xz, Vector2(size_xz.x * 0.52, size_xz.y * 0.62), y + 0.005, accent_col)
+		var p_w := clampf(size_xz.x * 0.18, 0.8, 2.2)
+		var p_d := clampf(size_xz.y * 0.44, 0.55, 1.15)
+		for side: float in [-1.0, 1.0]:
+			var px := center_xz.x + side * (size_xz.x * 0.36)
+			_add_box(st, Vector3(px, y + 0.14, center_xz.y), Vector3(p_w, 0.28, p_d), planter_col)
+			_add_flat_quad(st, Vector2(px, center_xz.y), Vector2(p_w - 0.18, p_d - 0.18), y + 0.29, turf_col)
+
+
+static func _add_rooftop_crown(
+	st: SurfaceTool,
+	base_center: Vector3,
+	dims: Vector3,
+	wall_col: Color,
+	accent_col: Color,
+	with_spire: bool = true,
+	spire_h: float = 2.6
+) -> void:
+	_add_flat_roof_box(st, base_center, dims, wall_col, accent_col)
+	_add_box(st, Vector3(base_center.x, base_center.y + dims.y - 0.18, base_center.z), Vector3(dims.x + 0.16, 0.24, dims.z + 0.16), accent_col)
+	if with_spire:
+		var top_y := base_center.y + dims.y
+		var cone_r := minf(dims.x, dims.z) * 0.26
+		_add_cone(st, Vector3(base_center.x, top_y, base_center.z), cone_r, spire_h * 0.48, accent_col.lightened(0.08), 8)
+		_add_cylinder(st, Vector3(base_center.x, top_y + spire_h * 0.38, base_center.z), maxf(0.08, cone_r * 0.18), spire_h * 0.62, wall_col.lightened(0.10), accent_col.lightened(0.15), 8)
 
 
 static func _add_parking_row(
@@ -2084,3 +2820,237 @@ static func _add_tri_3d(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, col
 	st.add_vertex(b)
 	st.set_color(col)
 	st.add_vertex(c)
+
+
+# --- PHASE 1 ARCH-MESH-BUILDER HELPERS (MULTI-SURFACE OPAQUE + GLASS + CURTAIN WALL) ---
+
+static func _mb_polygon_perimeter_fence(
+	mb: ArchMeshBuilder,
+	poly: PackedVector2Array,
+	height: float,
+	thickness: float,
+	col: Color,
+	skip_street_front: bool
+) -> void:
+	var cw := poly.duplicate()
+	if not Geometry2D.is_polygon_clockwise(cw):
+		cw.reverse()
+	var n := cw.size()
+	for i in range(n):
+		var p0 := cw[i]
+		var p1 := cw[(i + 1) % n]
+		if skip_street_front and p0.y < -1.0 and p1.y < -1.0 and absf(p0.y - p1.y) < 0.8:
+			continue
+		var edge := p1 - p0
+		var edge_len := edge.length()
+		if edge_len < 0.25:
+			continue
+		var dir := edge / edge_len
+		var inward := Vector2(-dir.y, dir.x)
+		var mid := (p0 + p1) * 0.5 + inward * (thickness * 0.5 + 0.06)
+		mb.add_oriented_box_xz(mid, dir, inward, edge_len, height, thickness, col, 0.08)
+
+
+static func _mb_parked_car(mb: ArchMeshBuilder, center_xz: Vector2, length_z: float, width_x: float, col: Color, along_z: bool = true) -> void:
+	var bx := width_x if along_z else length_z
+	var bz := length_z if along_z else width_x
+	var wheel_col := Color(0.18, 0.19, 0.21)
+	var glass_col := Color(0.24, 0.38, 0.50)
+	mb.add_box(Vector3(center_xz.x, 0.12, center_xz.y), Vector3(bx * 0.94, 0.16, bz * 0.92), wheel_col, 0.06)
+	mb.add_box(Vector3(center_xz.x, 0.27, center_xz.y), Vector3(bx, 0.24, bz), col, 0.06)
+	var cab_x := bx * (0.82 if along_z else 0.52)
+	var cab_z := bz * (0.52 if along_z else 0.82)
+	mb.add_box(Vector3(center_xz.x, 0.47, center_xz.y), Vector3(cab_x, 0.20, cab_z), glass_col, 0.04, ArchMeshBuilder.SurfaceKind.GLASS)
+	mb.add_box(Vector3(center_xz.x, 0.58, center_xz.y), Vector3(cab_x * 0.92, 0.05, cab_z * 0.92), col.lightened(0.06))
+
+
+static func _mb_parking_row(
+	mb: ArchMeshBuilder,
+	row_center: Vector2,
+	row_width: float,
+	stall_depth: float,
+	rng: RandomNumberGenerator,
+	car_chance: float
+) -> void:
+	var stripe_col := Color(0.90, 0.90, 0.88)
+	var stall_spacing := 1.48
+	var num_stalls := int(row_width / stall_spacing)
+	if num_stalls < 1:
+		return
+	var start_x := row_center.x - (float(num_stalls - 1) * stall_spacing) * 0.5
+	for i in range(num_stalls):
+		var sx := start_x + float(i) * stall_spacing
+		mb.add_flat_quad(Vector2(sx, row_center.y), Vector2(0.11, stall_depth), 0.024, stripe_col)
+		if rng.randf() < car_chance:
+			var car_col: Color = CAR_COLORS[rng.randi_range(0, CAR_COLORS.size() - 1)]
+			_mb_parked_car(mb, Vector2(sx, row_center.y), minf(1.52, stall_depth * 0.95), 0.84, car_col, true)
+
+
+static func _mb_swimming_pool(mb: ArchMeshBuilder, center_xz: Vector2, pool_size: Vector2, is_abandoned: bool = false) -> void:
+	var deck_col := _abandoned_tint(Color(0.86, 0.84, 0.78), is_abandoned, 0.24)
+	var coping_col := _abandoned_tint(Color(0.95, 0.95, 0.93), is_abandoned, 0.26)
+	var water_col := Color(0.26, 0.34, 0.22) if is_abandoned else Color(0.24, 0.74, 0.90)
+
+	mb.add_flat_quad(center_xz, pool_size + Vector2(0.85, 0.85), 0.021, deck_col)
+	mb.add_flat_quad(center_xz, pool_size + Vector2(0.24, 0.24), 0.026, coping_col)
+	mb.add_flat_quad(
+		center_xz,
+		pool_size,
+		0.032,
+		water_col,
+		ArchMeshBuilder.SurfaceKind.OPAQUE if is_abandoned else ArchMeshBuilder.SurfaceKind.GLASS
+	)
+
+
+static func _mb_urban_plaza(mb: ArchMeshBuilder, center_xz: Vector2, size_xz: Vector2, y: float, is_abandoned: bool = false) -> void:
+	var stone_col := _abandoned_tint(Color(0.83, 0.82, 0.78), is_abandoned, 0.22)
+	var accent_col := _abandoned_tint(Color(0.73, 0.74, 0.76), is_abandoned, 0.22)
+	var planter_col := _abandoned_tint(Color(0.68, 0.66, 0.62), is_abandoned, 0.20)
+	var turf_col := Color(0.36, 0.35, 0.21) if is_abandoned else Color(0.38, 0.58, 0.24)
+	mb.add_flat_quad(center_xz, size_xz, y, stone_col)
+	if size_xz.x >= 3.2 and size_xz.y >= 1.6:
+		mb.add_flat_quad(center_xz, Vector2(size_xz.x * 0.52, size_xz.y * 0.62), y + 0.006, accent_col)
+		var p_w := clampf(size_xz.x * 0.18, 0.8, 2.2)
+		var p_d := clampf(size_xz.y * 0.44, 0.55, 1.15)
+		for side: float in [-1.0, 1.0]:
+			var px := center_xz.x + side * (size_xz.x * 0.36)
+			mb.add_box(Vector3(px, y + 0.14, center_xz.y), Vector3(p_w, 0.28, p_d), planter_col, 0.08)
+			mb.add_flat_quad(Vector2(px, center_xz.y), Vector2(p_w - 0.18, p_d - 0.18), y + 0.29, turf_col)
+
+
+static func _mb_hvac_units(mb: ArchMeshBuilder, roof_center: Vector3, roof_size: Vector2, rng: RandomNumberGenerator, count: int) -> void:
+	var hvac_col := Color(0.74, 0.76, 0.78)
+	var grille_col := Color(0.34, 0.37, 0.41)
+	var margin_x := minf(1.0, roof_size.x * 0.25)
+	var margin_z := minf(1.0, roof_size.y * 0.25)
+	var rx := maxf(0.2, roof_size.x * 0.5 - margin_x)
+	var rz := maxf(0.2, roof_size.y * 0.5 - margin_z)
+	for _i in range(count):
+		var ux := roof_center.x + rng.randf_range(-rx, rx)
+		var uz := roof_center.z + rng.randf_range(-rz, rz)
+		var uw := rng.randf_range(0.55, 0.92)
+		var ud := rng.randf_range(0.55, 0.92)
+		var uh := rng.randf_range(0.30, 0.48)
+		mb.add_box(Vector3(ux, roof_center.y + uh * 0.5, uz), Vector3(uw, uh, ud), hvac_col, 0.08)
+		mb.add_flat_quad(Vector2(ux, uz), Vector2(uw * 0.62, ud * 0.62), roof_center.y + uh + 0.015, grille_col)
+
+
+static func _mb_rooftop_penthouse(
+	mb: ArchMeshBuilder,
+	roof_center: Vector3,
+	dims: Vector3,
+	wall_col: Color,
+	roof_col: Color,
+	glass_col: Color
+) -> void:
+	mb.add_parapet_box(roof_center, dims, wall_col, roof_col, wall_col.lightened(0.06), 0.18, 0.16, 0.08)
+	if dims.y >= 0.85 and dims.x >= 1.4 and dims.z >= 1.2:
+		mb.add_window_grid(roof_center, dims, 1, 1.35, 0.68, minf(0.56, dims.y * 0.44), 0.22, 0.22, glass_col, wall_col.lightened(0.08))
+
+
+static func _mb_rooftop_crown(
+	mb: ArchMeshBuilder,
+	base_center: Vector3,
+	dims: Vector3,
+	wall_col: Color,
+	accent_col: Color,
+	glass_col: Color,
+	with_spire: bool = true,
+	spire_h: float = 2.8
+) -> void:
+	# Stepped executive crown with glossy curtain-wall glazing + white penthouse cap + spire
+	var crown_floors := maxi(1, int(round(dims.y / 1.45)))
+	mb.add_curtain_wall_tier(base_center, dims, glass_col, wall_col, crown_floors, 1.05, 0.26, 0, true)
+	var top_y := base_center.y + dims.y + 0.24
+	if with_spire:
+		var plinth_w := dims.x * 0.56
+		var plinth_d := dims.z * 0.56
+		var plinth_h := maxf(0.65, spire_h * 0.24)
+		mb.add_parapet_box(Vector3(base_center.x, top_y - 0.18, base_center.z), Vector3(plinth_w, plinth_h, plinth_d), wall_col.lightened(0.05), accent_col, wall_col.lightened(0.08), 0.14, 0.14, 0.06)
+		var base_spire_y := top_y - 0.18 + plinth_h
+		var cone_r := minf(plinth_w, plinth_d) * 0.34
+		mb.add_cone(Vector3(base_center.x, base_spire_y, base_center.z), cone_r, spire_h * 0.34, wall_col.lightened(0.07), 8)
+		mb.add_cylinder(Vector3(base_center.x, base_spire_y + spire_h * 0.22, base_center.z), maxf(0.07, cone_r * 0.18), spire_h * 0.68, wall_col.lightened(0.10), accent_col.lightened(0.15), 8)
+
+
+static func _mb_helipad_pad(mb: ArchMeshBuilder, center_xz: Vector2, radius: float, y: float, is_abandoned: bool = false) -> void:
+	var pad_col := _abandoned_tint(Color(0.26, 0.28, 0.32), is_abandoned, 0.20)
+	var ring_col := _abandoned_tint(Color(0.93, 0.79, 0.25), is_abandoned, 0.35)
+	var r := maxf(0.9, radius)
+	mb.add_disc_xz(center_xz, r, y, pad_col, 18)
+	mb.add_disc_xz(center_xz, r * 0.84, y + 0.008, ring_col, 18)
+	mb.add_disc_xz(center_xz, r * 0.72, y + 0.016, pad_col, 18)
+	var bar_h := r * 0.85
+	var bar_w := maxf(0.14, r * 0.16)
+	var span := r * 0.52
+	mb.add_flat_quad(Vector2(center_xz.x - span * 0.5, center_xz.y), Vector2(bar_w, bar_h), y + 0.024, ring_col)
+	mb.add_flat_quad(Vector2(center_xz.x + span * 0.5, center_xz.y), Vector2(bar_w, bar_h), y + 0.024, ring_col)
+	mb.add_flat_quad(center_xz, Vector2(span, bar_w), y + 0.024, ring_col)
+
+
+static func _mb_solar_panels(
+	mb: ArchMeshBuilder,
+	roof_center: Vector3,
+	area_size: Vector2,
+	rows: int,
+	cols: int,
+	is_abandoned: bool = false
+) -> void:
+	var panel_col := _abandoned_tint(Color(0.15, 0.30, 0.54), is_abandoned, 0.25)
+	var frame_col := _abandoned_tint(Color(0.82, 0.85, 0.88), is_abandoned, 0.25)
+	var r_count := maxi(1, rows)
+	var c_count := maxi(1, cols)
+	var step_x := area_size.x / float(c_count)
+	var step_z := area_size.y / float(r_count)
+	var pw := minf(1.35, step_x * 0.78)
+	var pd := minf(1.85, step_z * 0.76)
+
+	for r in range(r_count):
+		var pz := roof_center.z - area_size.y * 0.5 + step_z * (float(r) + 0.5)
+		for c in range(c_count):
+			var px := roof_center.x - area_size.x * 0.5 + step_x * (float(c) + 0.5)
+			mb.add_box(Vector3(px, roof_center.y + 0.08, pz), Vector3(pw + 0.08, 0.14, pd + 0.08), frame_col, 0.06)
+			mb.add_flat_quad(
+				Vector2(px, pz),
+				Vector2(pw, pd),
+				roof_center.y + 0.16,
+				panel_col,
+				ArchMeshBuilder.SurfaceKind.OPAQUE if is_abandoned else ArchMeshBuilder.SurfaceKind.GLASS
+			)
+
+
+static func _mb_sawtooth_roof(
+	mb: ArchMeshBuilder,
+	base_center: Vector3,
+	dims: Vector3,
+	col: Color,
+	bays: int,
+	is_abandoned: bool = false
+) -> void:
+	var count := maxi(2, bays)
+	var bay_w := dims.x / float(count)
+	var start_x := base_center.x - dims.x * 0.5
+	var hd := dims.z * 0.5
+	var y0 := base_center.y
+	var y1 := base_center.y + dims.y
+	var cz := base_center.z
+
+	var slope_col := col
+	var gable_col := col.darkened(0.12)
+	var glass_col := Color(0.18, 0.20, 0.22) if is_abandoned else Color(0.42, 0.68, 0.86)
+	var glass_kind := ArchMeshBuilder.SurfaceKind.OPAQUE if is_abandoned else ArchMeshBuilder.SurfaceKind.GLASS
+
+	for i in range(count):
+		var x0 := start_x + float(i) * bay_w
+		var x1 := x0 + bay_w
+		var fl := Vector3(x0, y0, cz - hd)
+		var fr := Vector3(x1, y0, cz - hd)
+		var br := Vector3(x1, y0, cz + hd)
+		var bl := Vector3(x0, y0, cz + hd)
+		var r_front := Vector3(x1, y1, cz - hd)
+		var r_back := Vector3(x1, y1, cz + hd)
+
+		mb.add_quad_outward(fl, r_front, r_back, bl, Vector3(-dims.y, bay_w, 0.0), slope_col.darkened(0.04), slope_col.lightened(0.04))
+		mb.add_quad_outward(br, r_back, r_front, fr, Vector3(1.0, 0.0, 0.0), glass_col.darkened(0.06), glass_col.lightened(0.08), glass_kind)
+		mb.add_tri_outward(fr, r_front, fl, Vector3(0.0, 0.0, -1.0), gable_col)
+		mb.add_tri_outward(bl, r_back, br, Vector3(0.0, 0.0, 1.0), gable_col.darkened(0.04))

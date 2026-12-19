@@ -1,6 +1,8 @@
 extends Node3D
 class_name ServiceBuildingManager
 
+signal service_upgraded(service_id: int, old_level: int, new_level: int)
+
 class ServiceInstance:
 	var id: int
 	var spec_id: StringName
@@ -13,10 +15,14 @@ class ServiceInstance:
 	var bounding_radius: float
 	var road_segment_id: int
 	var coverage_radius: float
+	var upgrade_level: int = 1
 	var capacity: int
 	var upkeep: int
+	var jobs_provided: int
+	var land_value_delta: float
 	var mesh_inst: MeshInstance3D
 	var prop_nodes: Array[Node3D] = []
+	var tree_entries: Array[Dictionary] = []
 
 	func _init(
 		p_id: int,
@@ -28,7 +34,8 @@ class ServiceInstance:
 		p_size: Vector2,
 		p_poly: PackedVector2Array,
 		p_seg_id: int,
-		p_mesh: MeshInstance3D
+		p_mesh: MeshInstance3D,
+		p_upgrade_level: int = 1
 	) -> void:
 		id = p_id
 		spec_id = p_spec_id
@@ -41,9 +48,24 @@ class ServiceInstance:
 		bounding_radius = p_size.length() * 0.5
 		road_segment_id = p_seg_id
 		coverage_radius = p_spec.coverage_radius
-		capacity = p_spec.capacity
-		upkeep = p_spec.upkeep
 		mesh_inst = p_mesh
+		apply_level(p_upgrade_level)
+
+	func apply_level(level: int) -> void:
+		if spec == null:
+			upgrade_level = maxi(1, level)
+			return
+		var stats := spec.get_level_stats(level)
+		upgrade_level = int(stats["level"])
+		capacity = int(stats["capacity"])
+		upkeep = int(stats["upkeep"])
+		jobs_provided = int(stats["jobs_provided"])
+		land_value_delta = float(stats["land_value_delta"])
+
+	func get_display_name() -> String:
+		if spec == null:
+			return String(spec_id)
+		return String(spec.get_level_stats(upgrade_level).get("display_name", spec.display_name))
 
 
 @export var map_generator: MapGenerator
@@ -53,14 +75,30 @@ class ServiceInstance:
 var services: Dictionary = {} # int -> ServiceInstance
 var _next_service_id: int = 1
 var _mesh_cache: Dictionary = {} # StringName -> Dictionary { mesh, local_trees }
-var _tree_mesh_cache: ArrayMesh
+var _broadleaf_multimesh_inst: MultiMeshInstance3D
+var _conifer_multimesh_inst: MultiMeshInstance3D
+var _trees_dirty: bool = false
+var _spinning_rotors: Array[Node3D] = []
 
 
 func _ready() -> void:
 	BuildingCatalog.ensure_initialized()
-	_tree_mesh_cache = _create_yard_tree_mesh()
+	_setup_tree_multimeshes()
 	if zone_manager:
 		zone_manager.zones_cleared.connect(clear_all)
+
+
+func _process(delta: float) -> void:
+	if _spinning_rotors.is_empty():
+		return
+	var i := _spinning_rotors.size() - 1
+	while i >= 0:
+		var rotor := _spinning_rotors[i]
+		if not is_instance_valid(rotor):
+			_spinning_rotors.remove_at(i)
+		else:
+			rotor.rotation.z += delta * 1.45
+		i -= 1
 
 
 func clear_all() -> void:
@@ -71,19 +109,24 @@ func clear_all() -> void:
 			if is_instance_valid(prop):
 				prop.queue_free()
 	services.clear()
+	_spinning_rotors.clear()
 	_next_service_id = 1
+	_mark_trees_dirty()
 
 
-func get_or_build_template(spec_id: StringName) -> Dictionary:
-	if not _mesh_cache.has(spec_id):
+func get_or_build_template(spec_id: StringName, upgrade_level: int = 1) -> Dictionary:
+	var lvl := maxi(1, upgrade_level)
+	var cache_key := "%s_L%d" % [String(spec_id), lvl]
+	if not _mesh_cache.has(cache_key):
 		var spec := BuildingCatalog.get_spec(spec_id)
 		if spec == null:
 			return {}
-		_mesh_cache[spec_id] = ServiceBuildingGenerator.generate_service_building(
+		_mesh_cache[cache_key] = ServiceBuildingGenerator.generate_service_building(
 			spec.generator_type,
-			spec.footprint_size
+			spec.footprint_size,
+			lvl
 		)
-	return _mesh_cache[spec_id]
+	return _mesh_cache[cache_key]
 
 
 func sample_service_placement(
@@ -171,6 +214,7 @@ func commit_service(candidate: Dictionary) -> ServiceInstance:
 	mesh_inst.mesh = template["mesh"]
 	mesh_inst.transform = xform
 	add_child(mesh_inst)
+	_attach_template_rotor(mesh_inst, template, s_id)
 
 	var s_inst := ServiceInstance.new(
 		s_id,
@@ -186,12 +230,7 @@ func commit_service(candidate: Dictionary) -> ServiceInstance:
 	)
 
 	var local_trees: Array[Vector3] = template["local_trees"]
-	for lt: Vector3 in local_trees:
-		var tree_inst := MeshInstance3D.new()
-		tree_inst.mesh = _tree_mesh_cache
-		tree_inst.transform = xform * Transform3D(Basis.IDENTITY, lt)
-		add_child(tree_inst)
-		s_inst.prop_nodes.append(tree_inst)
+	_populate_service_trees(s_inst, xform, local_trees)
 
 	services[s_id] = s_inst
 
@@ -209,13 +248,15 @@ func spawn_saved_service(
 	normal: Vector2,
 	size: Vector2,
 	poly: PackedVector2Array,
-	seg_id: int
+	seg_id: int,
+	upgrade_level: int = 1
 ) -> ServiceInstance:
 	var spec := BuildingCatalog.get_spec(spec_id)
 	if spec == null:
 		return null
 
-	var template := get_or_build_template(spec_id)
+	var clamped_level := clampi(upgrade_level, 1, spec.get_max_level())
+	var template := get_or_build_template(spec_id, clamped_level)
 	if template.is_empty():
 		return null
 
@@ -231,6 +272,7 @@ func spawn_saved_service(
 	mesh_inst.mesh = template["mesh"]
 	mesh_inst.transform = xform
 	add_child(mesh_inst)
+	_attach_template_rotor(mesh_inst, template, s_id)
 
 	var s_inst := ServiceInstance.new(
 		s_id,
@@ -242,16 +284,12 @@ func spawn_saved_service(
 		size,
 		poly,
 		seg_id,
-		mesh_inst
+		mesh_inst,
+		clamped_level
 	)
 
 	var local_trees: Array[Vector3] = template["local_trees"]
-	for lt: Vector3 in local_trees:
-		var tree_inst := MeshInstance3D.new()
-		tree_inst.mesh = _tree_mesh_cache
-		tree_inst.transform = xform * Transform3D(Basis.IDENTITY, lt)
-		add_child(tree_inst)
-		s_inst.prop_nodes.append(tree_inst)
+	_populate_service_trees(s_inst, xform, local_trees)
 
 	services[s_id] = s_inst
 
@@ -259,6 +297,53 @@ func spawn_saved_service(
 		map_generator.remove_trees_in_polygon(poly)
 
 	return s_inst
+
+
+func _attach_template_rotor(parent_mesh: MeshInstance3D, template: Dictionary, seed_id: int) -> void:
+	if not template.has("rotor_mesh"):
+		return
+	var rotor := MeshInstance3D.new()
+	rotor.name = "WindRotor"
+	rotor.mesh = template["rotor_mesh"]
+	rotor.position = template.get("rotor_offset", Vector3(0.0, 10.6, -1.25))
+	rotor.rotation.z = fmod(float(seed_id) * 1.73, TAU)
+	parent_mesh.add_child(rotor)
+	_spinning_rotors.append(rotor)
+
+
+func can_upgrade_service(service_id: int) -> bool:
+	var s_inst: ServiceInstance = services.get(service_id)
+	if s_inst == null or s_inst.spec == null:
+		return false
+	return s_inst.upgrade_level < s_inst.spec.get_max_level()
+
+
+func upgrade_service(service_id: int) -> bool:
+	if not can_upgrade_service(service_id):
+		return false
+
+	var s_inst: ServiceInstance = services[service_id]
+	var old_level := s_inst.upgrade_level
+	var new_level := old_level + 1
+	var template := get_or_build_template(s_inst.spec_id, new_level)
+	if template.is_empty():
+		return false
+
+	if is_instance_valid(s_inst.mesh_inst):
+		s_inst.mesh_inst.mesh = template["mesh"]
+
+	var xform := s_inst.mesh_inst.transform if is_instance_valid(s_inst.mesh_inst) else Transform3D.IDENTITY
+	for prop: Node3D in s_inst.prop_nodes:
+		if is_instance_valid(prop):
+			prop.queue_free()
+	s_inst.prop_nodes.clear()
+
+	var local_trees: Array[Vector3] = template["local_trees"]
+	_populate_service_trees(s_inst, xform, local_trees)
+
+	s_inst.apply_level(new_level)
+	service_upgraded.emit(service_id, old_level, new_level)
+	return true
 
 
 func get_service_at(pt: Vector2) -> ServiceInstance:
@@ -281,6 +366,7 @@ func remove_service(service_id: int) -> bool:
 			prop.queue_free()
 
 	services.erase(service_id)
+	_mark_trees_dirty()
 	return true
 
 
@@ -386,29 +472,79 @@ func _shrink_polygon(poly: PackedVector2Array, center: Vector2, inset: float) ->
 	return out
 
 
-func _create_yard_tree_mesh() -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+func _setup_tree_multimeshes() -> void:
+	_broadleaf_multimesh_inst = MultiMeshInstance3D.new()
+	_broadleaf_multimesh_inst.name = "ServiceBroadleafTrees"
+	var bm := MultiMesh.new()
+	bm.transform_format = MultiMesh.TRANSFORM_3D
+	bm.use_colors = true
+	bm.mesh = RenderingAssets.get_broadleaf_tree_mesh()
+	_broadleaf_multimesh_inst.multimesh = bm
+	add_child(_broadleaf_multimesh_inst)
 
-	var canopy := SphereMesh.new()
-	canopy.radial_segments = 7
-	canopy.rings = 4
-	canopy.radius = 1.25
-	canopy.height = 1.9
-	st.append_from(canopy, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, 1.5, 0.0)))
+	_conifer_multimesh_inst = MultiMeshInstance3D.new()
+	_conifer_multimesh_inst.name = "ServiceConiferTrees"
+	var cm := MultiMesh.new()
+	cm.transform_format = MultiMesh.TRANSFORM_3D
+	cm.use_colors = true
+	cm.mesh = RenderingAssets.get_conifer_tree_mesh()
+	_conifer_multimesh_inst.multimesh = cm
+	add_child(_conifer_multimesh_inst)
 
-	var trunk := CylinderMesh.new()
-	trunk.radial_segments = 6
-	trunk.top_radius = 0.14
-	trunk.bottom_radius = 0.20
-	trunk.height = 0.85
-	st.append_from(trunk, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.42, 0.0)))
 
-	st.generate_normals()
-	var mesh := st.commit()
+func _populate_service_trees(s_inst: ServiceInstance, xform: Transform3D, local_trees: Array[Vector3]) -> void:
+	s_inst.tree_entries.clear()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = s_inst.id * 7919 + s_inst.upgrade_level * 131
+	for lt: Vector3 in local_trees:
+		var is_conifer := rng.randf() < 0.20
+		var s := rng.randf_range(0.76, 0.98)
+		var local_xform := Transform3D(
+			Basis.from_euler(Vector3(0.0, rng.randf_range(0.0, TAU), 0.0)).scaled(Vector3(s, s, s)),
+			lt
+		)
+		s_inst.tree_entries.append({
+			"xform": xform * local_xform,
+			"color": RenderingAssets.pick_tree_color(rng, is_conifer),
+			"is_conifer": is_conifer,
+		})
+	_mark_trees_dirty()
 
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.25, 0.42, 0.16)
-	mat.roughness = 0.85
-	mesh.surface_set_material(0, mat)
-	return mesh
+
+func _mark_trees_dirty() -> void:
+	if _trees_dirty:
+		return
+	_trees_dirty = true
+	call_deferred("_rebuild_service_tree_multimeshes")
+
+
+func _rebuild_service_tree_multimeshes() -> void:
+	_trees_dirty = false
+	if _broadleaf_multimesh_inst == null or _conifer_multimesh_inst == null:
+		return
+
+	var broad_xforms: Array[Transform3D] = []
+	var broad_cols: Array[Color] = []
+	var con_xforms: Array[Transform3D] = []
+	var con_cols: Array[Color] = []
+
+	for s: ServiceInstance in services.values():
+		for entry: Dictionary in s.tree_entries:
+			if bool(entry["is_conifer"]):
+				con_xforms.append(entry["xform"])
+				con_cols.append(entry["color"])
+			else:
+				broad_xforms.append(entry["xform"])
+				broad_cols.append(entry["color"])
+
+	var bm := _broadleaf_multimesh_inst.multimesh
+	bm.instance_count = broad_xforms.size()
+	for i in range(broad_xforms.size()):
+		bm.set_instance_transform(i, broad_xforms[i])
+		bm.set_instance_color(i, broad_cols[i])
+
+	var cm := _conifer_multimesh_inst.multimesh
+	cm.instance_count = con_xforms.size()
+	for i in range(con_xforms.size()):
+		cm.set_instance_transform(i, con_xforms[i])
+		cm.set_instance_color(i, con_cols[i])

@@ -763,7 +763,7 @@ func rebuild_mesh() -> void:
 			continue
 		var fill: Color = ZONE_FILL_COLORS.get(p.zone_type, Color(0.5, 0.5, 0.5, 0.3))
 		var border: Color = ZONE_BORDER_COLORS.get(p.zone_type, Color(0.8, 0.8, 0.8, 0.85))
-		add_polygon_to_surface(st, p.polygon, 0.022, fill, border, 0.24)
+		add_polygon_to_surface(st, p.polygon, 0.022, fill, border, 0.24, map_generator)
 
 	st.generate_normals()
 	var mesh := st.commit()
@@ -786,7 +786,8 @@ static func add_polygon_to_surface(
 	y: float,
 	fill_col: Color,
 	border_col: Color,
-	border_width: float
+	border_width: float,
+	_mg: MapGenerator = null
 ) -> void:
 	var n := poly.size()
 	if n < 3:
@@ -797,27 +798,27 @@ static func add_polygon_to_surface(
 		var a := poly[tris[i]]
 		var b := poly[tris[i + 1]]
 		var c := poly[tris[i + 2]]
-		var va := Vector3(a.x, y, a.y)
-		var vb := Vector3(b.x, y, b.y)
-		var vc := Vector3(c.x, y, c.y)
 		var cross := (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
-		if cross >= 0.0:
-			_add_tri(st, va, vb, vc, fill_col)
-		else:
-			_add_tri(st, va, vc, vb, fill_col)
+		if cross < 0.0:
+			var tmp := b
+			b = c
+			c = tmp
+		_add_tri(st, Vector3(a.x, y, a.y), Vector3(b.x, y, b.y), Vector3(c.x, y, c.y), fill_col)
 
 	for i in range(n):
 		var p0 := poly[i]
 		var p1 := poly[(i + 1) % n]
 		var edge := p1 - p0
-		if edge.length() < 0.05:
+		var elen := edge.length()
+		if elen < 0.05:
 			continue
-		var dir := edge.normalized()
+		var dir := edge / elen
 		var right := Vector2(-dir.y, dir.x) * (border_width * 0.5)
-		var v00 := Vector3(p0.x - right.x, y + 0.004, p0.y - right.y)
-		var v10 := Vector3(p0.x + right.x, y + 0.004, p0.y + right.y)
-		var v11 := Vector3(p1.x + right.x, y + 0.004, p1.y + right.y)
-		var v01 := Vector3(p1.x - right.x, y + 0.004, p1.y - right.y)
+		var yb := y + 0.004
+		var v00 := Vector3(p0.x - right.x, yb, p0.y - right.y)
+		var v10 := Vector3(p0.x + right.x, yb, p0.y + right.y)
+		var v11 := Vector3(p1.x + right.x, yb, p1.y + right.y)
+		var v01 := Vector3(p1.x - right.x, yb, p1.y - right.y)
 		_add_tri(st, v00, v10, v11, border_col)
 		_add_tri(st, v00, v11, v01, border_col)
 

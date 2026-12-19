@@ -25,6 +25,7 @@ class BuildingInstance:
 	var building_offset: Vector2 = Vector2.ZERO
 	var mesh_inst: MeshInstance3D
 	var prop_nodes: Array[Node3D] = []
+	var tree_entries: Array[Dictionary] = []
 
 	func _init(
 		p_id: int,
@@ -59,12 +60,14 @@ var buildings: Dictionary = {} # int -> BuildingInstance
 var _next_building_id: int = 1
 var _rng := RandomNumberGenerator.new()
 var _fallback_timer: float = 0.0
-var _tree_mesh_cache: ArrayMesh
+var _broadleaf_multimesh_inst: MultiMeshInstance3D
+var _conifer_multimesh_inst: MultiMeshInstance3D
+var _trees_dirty: bool = false
 
 
 func _ready() -> void:
 	_rng.randomize()
-	_tree_mesh_cache = _create_yard_tree_mesh()
+	_setup_tree_multimeshes()
 
 	if zone_manager:
 		zone_manager.parcel_removed.connect(_on_parcel_removed)
@@ -230,17 +233,7 @@ func _rebuild_building_visuals(b: BuildingInstance, parcels: Array[ZoneManager.P
 	b.mesh_inst = mesh_inst
 
 	var local_trees: Array[Vector3] = generated["local_trees"]
-	for lt: Vector3 in local_trees:
-		var tree_inst := MeshInstance3D.new()
-		tree_inst.mesh = _tree_mesh_cache
-		var s := local_rng.randf_range(0.65, 1.0)
-		var local_xform := Transform3D(
-			Basis.from_euler(Vector3(0.0, local_rng.randf_range(0.0, TAU), 0.0)).scaled(Vector3(s, s, s)),
-			lt
-		)
-		tree_inst.transform = xform * local_xform
-		add_child(tree_inst)
-		b.prop_nodes.append(tree_inst)
+	_populate_building_trees(b, xform, local_trees, local_rng)
 
 
 func develop_instant_build_zones() -> int:
@@ -270,6 +263,7 @@ func clear_all() -> void:
 				prop.queue_free()
 	buildings.clear()
 	_next_building_id = 1
+	_mark_trees_dirty()
 
 
 func run_growth_step(max_spawns: int = 1) -> int:
@@ -528,37 +522,46 @@ func _pick_suitability_biased_seed(anchor: ZoneManager.Parcel, merge_count: int 
 
 	for _attempt in range(6):
 		test_rng.seed = candidate_seed
-		# Consume the same first two RNG calls as _build_residential / _build_commercial
-		var _lawn_jitter := test_rng.randf_range(-0.03, 0.04)
+		# BuildingGenerator draws style_roll as the very first RNG call in R/C/I builders.
 		var style_roll := test_rng.randf()
 
 		if anchor.zone_type == ZoneManager.ZoneType.RESIDENTIAL:
-			if merge_count >= 2 and tier_level >= 3:
-				if style_roll >= 0.35:
-					return candidate_seed
-			elif merge_count >= 2:
-				if suit >= 0.72 and style_roll >= 0.45:
-					return candidate_seed
-				if suit < 0.72 and style_roll < 0.45:
-					return candidate_seed
-			else:
+			if tier_level == 1 and merge_count == 1:
 				if suit >= 0.76 and style_roll >= 0.72:
 					return candidate_seed
 				if suit < 0.60 and style_roll < 0.34:
 					return candidate_seed
 				if suit >= 0.60 and suit < 0.76 and style_roll >= 0.34 and style_roll < 0.72:
 					return candidate_seed
+			elif tier_level == 2 and merge_count >= 2:
+				if suit >= 0.74 and style_roll >= 0.48:
+					return candidate_seed
+				if suit < 0.74 and style_roll < 0.48:
+					return candidate_seed
+			elif tier_level >= 3:
+				if suit >= 0.76 and style_roll >= 0.52:
+					return candidate_seed
+				if suit < 0.76 and style_roll < 0.52:
+					return candidate_seed
+			else:
+				return candidate_seed
 		elif anchor.zone_type == ZoneManager.ZoneType.COMMERCIAL:
-			if merge_count >= 3 and tier_level >= 4:
-				if style_roll >= 0.30:
-					return candidate_seed
-			elif merge_count >= 2 and tier_level >= 3:
-				if style_roll >= 0.38 and style_roll < 0.72:
-					return candidate_seed
-			elif merge_count == 1:
-				if suit >= 0.76 and style_roll >= 0.38 and style_roll < 0.72:
+			if tier_level == 1 and merge_count == 1:
+				if suit >= 0.76 and style_roll >= 0.70:
 					return candidate_seed
 				if suit < 0.62 and style_roll < 0.36:
+					return candidate_seed
+				if suit >= 0.62 and suit < 0.76 and style_roll >= 0.36 and style_roll < 0.70:
+					return candidate_seed
+			elif tier_level == 2 and merge_count == 1:
+				if suit >= 0.74 and style_roll >= 0.52:
+					return candidate_seed
+				if suit < 0.74 and style_roll < 0.52:
+					return candidate_seed
+			elif tier_level >= 4 and merge_count >= 3:
+				if suit >= 0.84 and style_roll < 0.46:
+					return candidate_seed
+				if suit < 0.84 and style_roll >= 0.46:
 					return candidate_seed
 			else:
 				return candidate_seed
@@ -697,17 +700,7 @@ func spawn_saved_building(
 	b_inst.building_offset = building_offset
 
 	var local_trees: Array[Vector3] = generated["local_trees"]
-	for lt: Vector3 in local_trees:
-		var tree_inst := MeshInstance3D.new()
-		tree_inst.mesh = _tree_mesh_cache
-		var s := local_rng.randf_range(0.65, 1.0)
-		var local_xform := Transform3D(
-			Basis.from_euler(Vector3(0.0, local_rng.randf_range(0.0, TAU), 0.0)).scaled(Vector3(s, s, s)),
-			lt
-		)
-		tree_inst.transform = xform * local_xform
-		add_child(tree_inst)
-		b_inst.prop_nodes.append(tree_inst)
+	_populate_building_trees(b_inst, xform, local_trees, local_rng)
 
 	buildings[b_id] = b_inst
 	return b_inst
@@ -756,31 +749,86 @@ func _on_parcel_removed(parcel_id: int) -> void:
 			zone_manager.parcels[pid].building_id = -1
 
 	buildings.erase(target_building_id)
+	_mark_trees_dirty()
 
 
-func _create_yard_tree_mesh() -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+func _setup_tree_multimeshes() -> void:
+	_broadleaf_multimesh_inst = MultiMeshInstance3D.new()
+	_broadleaf_multimesh_inst.name = "YardBroadleafTrees"
+	var bm := MultiMesh.new()
+	bm.transform_format = MultiMesh.TRANSFORM_3D
+	bm.use_colors = true
+	bm.mesh = RenderingAssets.get_broadleaf_tree_mesh()
+	_broadleaf_multimesh_inst.multimesh = bm
+	add_child(_broadleaf_multimesh_inst)
 
-	var canopy := SphereMesh.new()
-	canopy.radial_segments = 7
-	canopy.rings = 4
-	canopy.radius = 1.25
-	canopy.height = 1.9
-	st.append_from(canopy, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, 1.5, 0.0)))
+	_conifer_multimesh_inst = MultiMeshInstance3D.new()
+	_conifer_multimesh_inst.name = "YardConiferTrees"
+	var cm := MultiMesh.new()
+	cm.transform_format = MultiMesh.TRANSFORM_3D
+	cm.use_colors = true
+	cm.mesh = RenderingAssets.get_conifer_tree_mesh()
+	_conifer_multimesh_inst.multimesh = cm
+	add_child(_conifer_multimesh_inst)
 
-	var trunk := CylinderMesh.new()
-	trunk.radial_segments = 6
-	trunk.top_radius = 0.14
-	trunk.bottom_radius = 0.20
-	trunk.height = 0.85
-	st.append_from(trunk, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.42, 0.0)))
 
-	st.generate_normals()
-	var mesh := st.commit()
+func _populate_building_trees(
+	b: BuildingInstance,
+	xform: Transform3D,
+	local_trees: Array[Vector3],
+	local_rng: RandomNumberGenerator
+) -> void:
+	b.tree_entries.clear()
+	for lt: Vector3 in local_trees:
+		var is_conifer := local_rng.randf() < 0.22
+		var s := local_rng.randf_range(0.68, 1.02)
+		var sy := s * local_rng.randf_range(0.92, 1.12)
+		var local_xform := Transform3D(
+			Basis.from_euler(Vector3(0.0, local_rng.randf_range(0.0, TAU), 0.0)).scaled(Vector3(s, sy, s)),
+			lt
+		)
+		b.tree_entries.append({
+			"xform": xform * local_xform,
+			"color": RenderingAssets.pick_tree_color(local_rng, is_conifer),
+			"is_conifer": is_conifer,
+		})
+	_mark_trees_dirty()
 
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.25, 0.42, 0.16)
-	mat.roughness = 0.85
-	mesh.surface_set_material(0, mat)
-	return mesh
+
+func _mark_trees_dirty() -> void:
+	if _trees_dirty:
+		return
+	_trees_dirty = true
+	call_deferred("_rebuild_yard_tree_multimeshes")
+
+
+func _rebuild_yard_tree_multimeshes() -> void:
+	_trees_dirty = false
+	if _broadleaf_multimesh_inst == null or _conifer_multimesh_inst == null:
+		return
+
+	var broad_xforms: Array[Transform3D] = []
+	var broad_cols: Array[Color] = []
+	var con_xforms: Array[Transform3D] = []
+	var con_cols: Array[Color] = []
+
+	for b: BuildingInstance in buildings.values():
+		for entry: Dictionary in b.tree_entries:
+			if bool(entry["is_conifer"]):
+				con_xforms.append(entry["xform"])
+				con_cols.append(entry["color"])
+			else:
+				broad_xforms.append(entry["xform"])
+				broad_cols.append(entry["color"])
+
+	var bm := _broadleaf_multimesh_inst.multimesh
+	bm.instance_count = broad_xforms.size()
+	for i in range(broad_xforms.size()):
+		bm.set_instance_transform(i, broad_xforms[i])
+		bm.set_instance_color(i, broad_cols[i])
+
+	var cm := _conifer_multimesh_inst.multimesh
+	cm.instance_count = con_xforms.size()
+	for i in range(con_xforms.size()):
+		cm.set_instance_transform(i, con_xforms[i])
+		cm.set_instance_color(i, con_cols[i])

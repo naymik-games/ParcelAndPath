@@ -18,13 +18,13 @@ signal civic_ratings_updated(health: float, education: float, health_delta: floa
 @export var traffic_visualizer: TrafficVisualizer
 
 @export_group("Treasury & Rates")
-@export var starting_funds: int = 15000
-@export var expert_starting_funds: int = 9500
+@export var starting_funds: int = 22000
+@export var expert_starting_funds: int = 12500
 @export var tick_interval: float = 3.0
-@export var land_road_cost_per_unit: float = 12.0
-@export var bridge_cost_per_unit: float = 35.0
-@export var land_road_upkeep_per_unit: float = 0.25
-@export var bridge_upkeep_per_unit: float = 0.85
+@export var land_road_cost_per_unit: float = 8.0
+@export var bridge_cost_per_unit: float = 24.0
+@export var land_road_upkeep_per_unit: float = 0.15
+@export var bridge_upkeep_per_unit: float = 0.55
 @export var avenue_cost_multiplier: float = 2.2
 @export var avenue_upkeep_multiplier: float = 2.0
 
@@ -34,6 +34,10 @@ signal civic_ratings_updated(health: float, education: float, health_delta: floa
 const ABANDONED_BLIGHT_RADIUS := 16.0
 const ABANDONED_BLIGHT_PENALTY := 0.18
 const POWER_CONDUCTION_GAP := 1.4
+
+const SMALL_CITY_POP := 2000.0
+const MID_CITY_POP := 4000.0
+const LARGE_CITY_POP := 6000.0
 
 const ORD_PAID_PARKING := &"paid_parking"
 const ORD_CARBON_LEVY := &"carbon_levy"
@@ -168,7 +172,7 @@ var active_ordinances: Dictionary = {}
 var difficulty: Difficulty = Difficulty.CASUAL
 var sandbox_instant_build: bool = false
 var sim_speed: SimSpeed = SimSpeed.PAUSED
-var funds: int = 15000
+var funds: int = 22000
 var month_count: int = 1
 
 var last_income: int = 0
@@ -226,6 +230,12 @@ var department_funding: Dictionary = {
 
 # Tracks capacity currently consumed per ServiceInstance.id
 var service_used_capacity: Dictionary = {} # int -> int
+
+# Centralized Water Treatment Plant supply pools per road island (feeds Water Towers)
+var water_plant_pool_capacity: Dictionary = {} # road_island_id (int) -> int
+var water_plant_pool_used: Dictionary = {} # road_island_id (int) -> int
+var water_tower_plant_draw: Dictionary = {} # tower service_id (int) -> int
+var building_has_water: Dictionary = {} # building_id (int) -> bool
 
 # Connected Power Grid state (Roads + Parcels + Parks/Farms + Buildings + Services)
 var island_power_grid: Dictionary = {} # road_island_id (int) -> power_grid_id (int)
@@ -732,18 +742,116 @@ func evaluate_zone_progression(zone_type: ZoneManager.ZoneType, parcel: ZoneMana
 	return { "tier": 1, "tier_name": "", "max_merge": 1, "clean_grade": 1, "next_hint": "" }
 
 
+func get_building_stats(zone_type: ZoneManager.ZoneType, merge_count: int, tier_level: int = 1) -> Dictionary:
+	var m := maxi(1, merge_count)
+	match zone_type:
+		ZoneManager.ZoneType.RESIDENTIAL:
+			var t := clampi(tier_level, 1, 3)
+			var is_merged := m >= 2
+			if t == 1:
+				return {
+					"pop": 14 if is_merged else 8,
+					"jobs": 0,
+					"com_cap": 0,
+					"goods": 0,
+					"base_tax": 40.0 if is_merged else 24.0,
+					"service_load": 14 if is_merged else 8,
+				}
+			if t == 2:
+				return {
+					"pop": 22 if is_merged else 14,
+					"jobs": 0,
+					"com_cap": 0,
+					"goods": 0,
+					"base_tax": 60.0 if is_merged else 40.0,
+					"service_load": 20 if is_merged else 14,
+				}
+			return {
+				"pop": 36 if is_merged else 22,
+				"jobs": 0,
+				"com_cap": 0,
+				"goods": 0,
+				"base_tax": 95.0 if is_merged else 62.0,
+				"service_load": 32 if is_merged else 20,
+			}
+
+		ZoneManager.ZoneType.COMMERCIAL:
+			var t := clampi(tier_level, 1, 4)
+			var mc := clampi(m, 1, 3)
+			var jobs := 6
+			var cap := 10
+			var tax := 36.0
+			var load := 10
+			match t:
+				1:
+					if mc == 2:
+						jobs = 11; cap = 18; tax = 62.0; load = 18
+					elif mc >= 3:
+						jobs = 16; cap = 26; tax = 88.0; load = 26
+				2:
+					if mc == 1:
+						jobs = 10; cap = 16; tax = 54.0; load = 15
+					elif mc == 2:
+						jobs = 16; cap = 26; tax = 82.0; load = 22
+					else:
+						jobs = 22; cap = 36; tax = 114.0; load = 30
+				3:
+					if mc == 1:
+						jobs = 15; cap = 24; tax = 80.0; load = 22
+					elif mc == 2:
+						jobs = 24; cap = 38; tax = 122.0; load = 34
+					else:
+						jobs = 32; cap = 50; tax = 162.0; load = 44
+				_:
+					if mc == 1:
+						jobs = 24; cap = 38; tax = 128.0; load = 32
+					elif mc == 2:
+						jobs = 34; cap = 54; tax = 180.0; load = 44
+					else:
+						jobs = 46; cap = 72; tax = 245.0; load = 56
+			return {
+				"pop": 0,
+				"jobs": jobs,
+				"com_cap": cap,
+				"goods": 0,
+				"base_tax": tax,
+				"service_load": load,
+			}
+
+		ZoneManager.ZoneType.INDUSTRIAL:
+			var g := clampi(tier_level, 1, 3)
+			var is_merged := m >= 2
+			var goods_mult := 1.10 if g >= 3 else 1.0
+			var base_goods := 34.0 if is_merged else 14.0
+			var tax := 0.0
+			if is_merged:
+				tax = 124.0 if g >= 3 else (108.0 if g == 2 else 96.0)
+			else:
+				tax = 58.0 if g >= 3 else (50.0 if g == 2 else 44.0)
+			return {
+				"pop": 0,
+				"jobs": 24 if is_merged else 10,
+				"com_cap": 0,
+				"goods": int(round(base_goods * goods_mult)),
+				"base_tax": tax,
+				"service_load": 36 if is_merged else 16,
+			}
+
+	return { "pop": 0, "jobs": 0, "com_cap": 0, "goods": 0, "base_tax": 0.0, "service_load": 0 }
+
+
+func get_building_economy_stats(b: BuildingManager.BuildingInstance) -> Dictionary:
+	if b == null or b.is_abandoned:
+		return { "pop": 0, "jobs": 0, "com_cap": 0, "goods": 0, "base_tax": 0.0, "service_load": 0 }
+	return get_building_stats(b.zone_type, b.merge_count, b.tier_level)
+
+
 func _get_residential_pop(b: BuildingManager.BuildingInstance) -> int:
-	if b.merge_count >= 2:
-		return 36 if b.tier_level >= 3 else 20
-	return 8
+	return int(get_building_economy_stats(b)["pop"])
 
 
 func _get_commercial_base_tax(b: BuildingManager.BuildingInstance) -> float:
-	if b.merge_count >= 3:
-		return 175.0 if b.tier_level >= 4 else 100.0
-	if b.merge_count == 2:
-		return 65.0
-	return 28.0
+	return float(get_building_economy_stats(b)["base_tax"])
 
 
 func _get_domain_load_ratio(domain: BuildingSpec.ServiceDomain) -> float:
@@ -849,7 +957,7 @@ func _compute_health_target() -> float:
 			hospital_covered_pop += pop
 
 		var b_poly := _get_building_polygon(b)
-		var has_water := _find_best_service_provider(b.center, island_id, BuildingSpec.ServiceDomain.WATER, load_needed, b_poly) != null
+		var has_water := has_building_water(b)
 		var has_sanitation := _find_best_service_provider(b.center, island_id, BuildingSpec.ServiceDomain.SANITATION, load_needed, b_poly) != null
 		if has_water and has_sanitation:
 			utility_clean_pop += pop
@@ -873,10 +981,10 @@ func _compute_health_target() -> float:
 	var park_ratio := park_near_pop / total_pop
 	var avg_pollution := weighted_pollution_sum / total_pop
 
-	var gross_health := 15.0 \
-		+ (hospital_ratio * 45.0 * hospital_efficiency) \
+	var gross_health := 30.0 \
+		+ (hospital_ratio * 35.0 * hospital_efficiency) \
 		+ (utility_ratio * 25.0) \
-		+ (park_ratio * 15.0)
+		+ (park_ratio * 10.0)
 	var pollution_penalty := avg_pollution * 45.0
 	var funding_modifier := (health_funding - 1.0) * 30.0
 
@@ -1043,6 +1151,10 @@ func reset_economy() -> void:
 		DEPT_TRANSIT: DEFAULT_DEPT_FUNDING,
 	}
 	service_used_capacity.clear()
+	water_plant_pool_capacity.clear()
+	water_plant_pool_used.clear()
+	water_tower_plant_draw.clear()
+	building_has_water.clear()
 	island_power_grid.clear()
 	parcel_power_grid.clear()
 	service_power_grid.clear()
@@ -1131,6 +1243,14 @@ func get_service_cost(spec_id: StringName) -> int:
 	return spec.build_cost if spec != null else 0
 
 
+func get_service_upgrade_cost(srv: ServiceBuildingManager.ServiceInstance) -> int:
+	if srv == null or srv.spec == null:
+		return 0
+	if bool(get_mode_rules()["free_construction"]):
+		return 0
+	return srv.spec.get_upgrade_cost_from(srv.upgrade_level)
+
+
 func get_service_refund(spec_id: StringName) -> int:
 	var rules := get_mode_rules()
 	if bool(rules["free_construction"]):
@@ -1140,6 +1260,17 @@ func get_service_refund(spec_id: StringName) -> int:
 		return 0
 	var ratio := minf(spec.refund_ratio, float(rules["refund_ratio"])) if is_expert() else spec.refund_ratio
 	return int(round(float(spec.build_cost) * ratio))
+
+
+func get_service_instance_refund(srv: ServiceBuildingManager.ServiceInstance) -> int:
+	if srv == null or srv.spec == null:
+		return 0
+	var rules := get_mode_rules()
+	if bool(rules["free_construction"]):
+		return 0
+	var ratio := minf(srv.spec.refund_ratio, float(rules["refund_ratio"])) if is_expert() else srv.spec.refund_ratio
+	var total_invested := srv.spec.get_cumulative_cost(srv.upgrade_level)
+	return int(round(float(total_invested) * ratio))
 
 
 func calculate_park_cost(area_sq_m: float) -> int:
@@ -1189,30 +1320,86 @@ func get_desired_growth_count(zone_type: ZoneManager.ZoneType) -> int:
 
 
 func get_building_service_load(zone_type: ZoneManager.ZoneType, merge_count: int, tier_level: int = 1) -> int:
-	match zone_type:
-		ZoneManager.ZoneType.RESIDENTIAL:
-			if merge_count >= 2:
-				return 32 if tier_level >= 3 else 20
-			return 8
-		ZoneManager.ZoneType.COMMERCIAL:
-			var base_load := 10
-			if merge_count >= 3:
-				base_load = 52 if tier_level >= 4 else 34
-			elif merge_count == 2:
-				base_load = 22
-			if is_ordinance_active(ORD_TOURISM_TAX):
-				return int(round(float(base_load) * 1.15))
-			return base_load
-		ZoneManager.ZoneType.INDUSTRIAL:
-			return 36 if merge_count >= 2 else 16
-		ZoneManager.ZoneType.PARK, ZoneManager.ZoneType.FARM:
-			return 0
-	return 8
+	if zone_type == ZoneManager.ZoneType.PARK or zone_type == ZoneManager.ZoneType.FARM:
+		return 0
+	var base_load := int(get_building_stats(zone_type, merge_count, tier_level)["service_load"])
+	if base_load <= 0:
+		return 8
+	if zone_type == ZoneManager.ZoneType.COMMERCIAL and is_ordinance_active(ORD_TOURISM_TAX):
+		return int(round(float(base_load) * 1.15))
+	return base_load
 
 
 func get_service_remaining_capacity(s: ServiceBuildingManager.ServiceInstance) -> int:
 	var used: int = service_used_capacity.get(s.id, 0)
 	return maxi(0, get_effective_service_capacity(s) - used)
+
+
+func get_service_island(s: ServiceBuildingManager.ServiceInstance) -> int:
+	return _get_service_island(s)
+
+
+func get_water_pool_stats(island_id: int) -> Dictionary:
+	if island_id == -1:
+		return {
+			"capacity": 0,
+			"used": 0,
+			"remaining": 0,
+			"has_plant": false,
+			"plant_count": 0,
+			"tower_count": 0,
+		}
+	var cap := int(water_plant_pool_capacity.get(island_id, 0))
+	var used := int(water_plant_pool_used.get(island_id, 0))
+	var plant_count := 0
+	var tower_count := 0
+	if service_manager != null:
+		for s: ServiceBuildingManager.ServiceInstance in service_manager.services.values():
+			if s.spec == null or s.spec.service_domain != BuildingSpec.ServiceDomain.WATER:
+				continue
+			if _get_service_island(s) != island_id:
+				continue
+			if s.spec_id == &"water_treatment_plant":
+				plant_count += 1
+			elif s.coverage_radius > 0.5:
+				tower_count += 1
+	return {
+		"capacity": cap,
+		"used": used,
+		"remaining": maxi(0, cap - used),
+		"has_plant": plant_count > 0,
+		"plant_count": plant_count,
+		"tower_count": tower_count,
+	}
+
+
+func get_water_tower_local_used(s: ServiceBuildingManager.ServiceInstance) -> int:
+	if s == null:
+		return 0
+	var total_used: int = int(service_used_capacity.get(s.id, 0))
+	var plant_draw: int = int(water_tower_plant_draw.get(s.id, 0))
+	return maxi(0, total_used - plant_draw)
+
+
+func get_water_tower_available_capacity(s: ServiceBuildingManager.ServiceInstance, island_id: int = -1) -> int:
+	if s == null:
+		return 0
+	var local_cap := get_effective_service_capacity(s)
+	var local_rem := maxi(0, local_cap - get_water_tower_local_used(s))
+	var isl := island_id if island_id != -1 else _get_service_island(s)
+	if isl == -1:
+		return local_rem
+	var pool_cap := int(water_plant_pool_capacity.get(isl, 0))
+	var pool_used := int(water_plant_pool_used.get(isl, 0))
+	return local_rem + maxi(0, pool_cap - pool_used)
+
+
+func has_building_water(b: BuildingManager.BuildingInstance) -> bool:
+	if b == null:
+		return false
+	if b.zone_type == ZoneManager.ZoneType.PARK or b.zone_type == ZoneManager.ZoneType.FARM:
+		return true
+	return bool(building_has_water.get(b.id, false))
 
 
 func get_parcel_power_grid(parcel: ZoneManager.Parcel) -> int:
@@ -1289,14 +1476,33 @@ func can_parcel_merge(parcel: ZoneManager.Parcel, target_merge_count: int = 2) -
 
 func recalculate_service_loads() -> void:
 	service_used_capacity.clear()
+	water_plant_pool_capacity.clear()
+	water_plant_pool_used.clear()
+	water_tower_plant_draw.clear()
+	building_has_water.clear()
 	_rebuild_power_grid()
 
-	if service_manager == null or building_manager == null or road_network == null:
+	if service_manager == null or road_network == null:
 		return
 
-	# Non-power domains use road-island + effective radius + individual facility capacity
+	# Pool centralized Water Treatment Plant capacities per connected road island
+	var water_plants_by_island: Dictionary = {} # island_id -> Array[ServiceInstance]
+	for s: ServiceBuildingManager.ServiceInstance in service_manager.services.values():
+		if s.spec != null and s.spec_id == &"water_treatment_plant":
+			var isl := _get_service_island(s)
+			if isl == -1:
+				continue
+			var cap := get_effective_service_capacity(s)
+			water_plant_pool_capacity[isl] = int(water_plant_pool_capacity.get(isl, 0)) + cap
+			if not water_plants_by_island.has(isl):
+				water_plants_by_island[isl] = []
+			(water_plants_by_island[isl] as Array).append(s)
+
+	if building_manager == null:
+		return
+
+	# Non-power, non-water domains use road-island + effective radius + individual facility capacity
 	var radial_domains: Array[BuildingSpec.ServiceDomain] = [
-		BuildingSpec.ServiceDomain.WATER,
 		BuildingSpec.ServiceDomain.HEALTH,
 		BuildingSpec.ServiceDomain.POLICE,
 		BuildingSpec.ServiceDomain.FIRE,
@@ -1307,19 +1513,98 @@ func recalculate_service_loads() -> void:
 
 	for b: BuildingManager.BuildingInstance in building_manager.buildings.values():
 		if b.is_abandoned:
+			building_has_water[b.id] = false
 			continue
 		var b_island := _get_building_island(b)
 		if b_island == -1:
+			building_has_water[b.id] = false
 			continue
 		var load_needed := get_building_service_load(b.zone_type, b.merge_count, b.tier_level)
 		if load_needed <= 0:
+			building_has_water[b.id] = true
 			continue
 		var b_poly := _get_building_polygon(b)
+
+		# Water uses local Water Towers (75m) backed by the island's Water Treatment Plant supply pool
+		building_has_water[b.id] = _allocate_water_for_building(b.center, b_island, load_needed, b_poly)
 
 		for domain: BuildingSpec.ServiceDomain in radial_domains:
 			var provider := _find_best_service_provider(b.center, b_island, domain, load_needed, b_poly)
 			if provider != null:
 				service_used_capacity[provider.id] = service_used_capacity.get(provider.id, 0) + load_needed
+
+	# Distribute island Water Treatment Plant pool load proportionally across plants on each island
+	for isl_key: Variant in water_plants_by_island.keys():
+		var isl := int(isl_key)
+		var used := int(water_plant_pool_used.get(isl, 0))
+		var total_cap := int(water_plant_pool_capacity.get(isl, 0))
+		if used <= 0 or total_cap <= 0:
+			continue
+		var plants: Array = water_plants_by_island[isl]
+		var remaining_to_assign := used
+		for idx in range(plants.size()):
+			var plant: ServiceBuildingManager.ServiceInstance = plants[idx]
+			var p_cap := get_effective_service_capacity(plant)
+			if idx == plants.size() - 1:
+				service_used_capacity[plant.id] = remaining_to_assign
+			else:
+				var share := mini(remaining_to_assign, int(round(float(used) * (float(p_cap) / float(maxi(1, total_cap))))))
+				service_used_capacity[plant.id] = share
+				remaining_to_assign -= share
+
+
+func _allocate_water_for_building(
+	pt: Vector2,
+	island_id: int,
+	load_needed: int,
+	target_poly: PackedVector2Array
+) -> bool:
+	if service_manager == null or island_id == -1:
+		return false
+
+	# Pass 1: Prefer closest in-range Water Tower that can satisfy the load from local capacity alone
+	var best_local: ServiceBuildingManager.ServiceInstance = null
+	var best_local_dist := INF
+	# Pass 2 fallback: Closest in-range Water Tower that can satisfy via local + island Treatment Plant pool
+	var best_pooled: ServiceBuildingManager.ServiceInstance = null
+	var best_pooled_dist := INF
+
+	var pool_cap := int(water_plant_pool_capacity.get(island_id, 0))
+	var pool_used := int(water_plant_pool_used.get(island_id, 0))
+	var pool_rem := maxi(0, pool_cap - pool_used)
+
+	for s: ServiceBuildingManager.ServiceInstance in service_manager.services.values():
+		if s.spec == null or s.spec.service_domain != BuildingSpec.ServiceDomain.WATER:
+			continue
+		if s.coverage_radius <= 0.5:
+			continue
+		if _get_service_island(s) != island_id:
+			continue
+		var eff_radius := get_effective_service_radius(s)
+		var d := _distance_point_to_polygon(s.center, target_poly) if target_poly.size() >= 3 else pt.distance_to(s.center)
+		if d > eff_radius:
+			continue
+		var local_rem := maxi(0, get_effective_service_capacity(s) - get_water_tower_local_used(s))
+		if local_rem >= load_needed and d < best_local_dist:
+			best_local_dist = d
+			best_local = s
+		elif local_rem + pool_rem >= load_needed and d < best_pooled_dist:
+			best_pooled_dist = d
+			best_pooled = s
+
+	var chosen := best_local if best_local != null else best_pooled
+	if chosen == null:
+		return false
+
+	var chosen_local_rem := maxi(0, get_effective_service_capacity(chosen) - get_water_tower_local_used(chosen))
+	var local_take := mini(chosen_local_rem, load_needed)
+	var pool_take := load_needed - local_take
+
+	service_used_capacity[chosen.id] = int(service_used_capacity.get(chosen.id, 0)) + load_needed
+	if pool_take > 0:
+		water_tower_plant_draw[chosen.id] = int(water_tower_plant_draw.get(chosen.id, 0)) + pool_take
+		water_plant_pool_used[island_id] = pool_used + pool_take
+	return true
 
 
 # ==============================================================================
@@ -1575,7 +1860,7 @@ func evaluate_parcel_suitability(parcel: ZoneManager.Parcel) -> Dictionary:
 		elif not has_power:
 			reason = "Power Grid at Capacity" if power_overloaded else "Needs Power Connection"
 		else:
-			reason = "Water Tower at Capacity" if water_overloaded else "Needs Water"
+			reason = "Water Supply at Capacity" if water_overloaded else "Needs Water"
 
 		return {
 			"eligible": false,
@@ -1610,7 +1895,7 @@ func evaluate_parcel_suitability(parcel: ZoneManager.Parcel) -> Dictionary:
 	# 3. Environmental Pollution & Land Value Modifiers
 	var pollution_raw := _sample_pollution_at(parcel.center)
 	var poll_norm := clampf(pollution_raw / 50.0, 0.0, 1.0)
-	var lv_bonus := _sample_land_value_bonus_at(parcel.center, island_id)
+	var lv_bonus := _sample_land_value_bonus_at(parcel.center, island_id, parcel.zone_type)
 
 	var poll_penalty := 0.0
 	var cluster_bonus := 0.0
@@ -1690,11 +1975,19 @@ func evaluate_building_condition_delta(b: BuildingManager.BuildingInstance, parc
 		return -2.0
 
 	# Active building: compare live suitability + demand against tier expectations
-	var target_suitability := 0.42 + float(b.tier_level - 1) * 0.10
+	var target_suitability := 0.34 if b.tier_level <= 1 else (0.48 + float(b.tier_level - 2) * 0.10)
 	var delta := (avg_suitability - target_suitability) * 32.0 + (zone_demand * 8.0)
 
 	if delta < 0.0:
 		delta *= decay_mult
+		# Tier 1 stability floor: utility-connected starter buildings with reasonable taxes
+		# can decline to 25% as a warning, but won't self-abandon without a utility/pollution/tax crisis.
+		if b.tier_level <= 1 and all_eligible:
+			var z_key := "res" if b.zone_type == ZoneManager.ZoneType.RESIDENTIAL else ("com" if b.zone_type == ZoneManager.ZoneType.COMMERCIAL else "ind")
+			var max_stable_tax := 0.12 if is_expert() else 0.14
+			if get_zone_tax_rate(z_key) <= max_stable_tax:
+				var max_drop := maxf(0.0, b.condition_score - 25.0)
+				delta = maxf(delta, -max_drop)
 	return clampf(delta, -18.0, 14.0)
 
 
@@ -1734,6 +2027,70 @@ func run_economic_tick() -> void:
 	economy_updated.emit()
 
 
+func get_city_stage_t() -> float:
+	return clampf((float(population) - SMALL_CITY_POP) / (LARGE_CITY_POP - SMALL_CITY_POP), 0.0, 1.0)
+
+
+func get_city_stage_name() -> String:
+	if population < int(SMALL_CITY_POP):
+		return "Small City"
+	if population < 5000:
+		return "Mid City"
+	return "Large City"
+
+
+func get_population_curve_t() -> float:
+	return pow(clampf(float(population) / LARGE_CITY_POP, 0.0, 1.0), 0.65)
+
+
+func get_traffic_scale_factor() -> float:
+	return lerpf(0.28, 1.00, get_population_curve_t())
+
+
+func get_pollution_scale_factor() -> float:
+	var base_min := 0.60 if is_expert() else 0.45
+	return lerpf(base_min, 1.00, get_population_curve_t())
+
+
+func get_pollution_radius_scale_factor() -> float:
+	return lerpf(0.75, 1.00, get_population_curve_t())
+
+
+func get_target_rci_ratios() -> Dictionary:
+	var t := get_city_stage_t()
+	return {
+		"res": 0.50,
+		"com": lerpf(0.20, 0.30, t),
+		"ind": lerpf(0.30, 0.20, t),
+	}
+
+
+func get_current_rci_weights() -> Dictionary:
+	var w_res := 0.0
+	var w_com := 0.0
+	var w_ind := 0.0
+	if building_manager != null:
+		for b: BuildingManager.BuildingInstance in building_manager.buildings.values():
+			if b.is_abandoned:
+				continue
+			var lot_w := float(maxi(1, b.merge_count)) * (1.0 + 0.35 * float(maxi(0, b.tier_level - 1)))
+			match b.zone_type:
+				ZoneManager.ZoneType.RESIDENTIAL:
+					w_res += lot_w
+				ZoneManager.ZoneType.COMMERCIAL:
+					w_com += lot_w
+				ZoneManager.ZoneType.INDUSTRIAL:
+					w_ind += lot_w
+				ZoneManager.ZoneType.FARM:
+					w_ind += clampf(b.area_sq_m / 320.0, 0.5, 2.0)
+	return {
+		"res": w_res,
+		"com": w_com,
+		"ind": w_ind,
+		"total": w_res + w_com + w_ind,
+	}
+
+
 func _recalculate_demand() -> void:
 	var ord_res := 0.08 if is_ordinance_active(ORD_FREE_TRANSIT) else 0.0
 	var ord_com := 0.0
@@ -1749,21 +2106,47 @@ func _recalculate_demand() -> void:
 	if is_ordinance_active(ORD_HEAVY_IND_SUBSIDY):
 		ord_ind += 0.15
 
+	var stage_t := get_city_stage_t()
+	var targets := get_target_rci_ratios()
+	var weights := get_current_rci_weights()
+	var total_w := float(weights["total"])
+
+	var share_r := float(targets["res"])
+	var share_c := float(targets["com"])
+	var share_i := float(targets["ind"])
+	if total_w >= 2.0:
+		share_r = float(weights["res"]) / total_w
+		share_c = float(weights["com"]) / total_w
+		share_i = float(weights["ind"]) / total_w
+
+	var gap_r := float(targets["res"]) - share_r
+	var gap_c := float(targets["com"]) - share_c
+	var gap_i := float(targets["ind"]) - share_i
+
+	var labor_scale := maxf(16.0, float(maxi(population, total_jobs)))
 	var labor_gap := float(total_jobs - workers_available)
-	var labor_scale := maxf(12.0, float(maxi(population, total_jobs)))
-	var raw_res := (labor_gap / labor_scale) * 1.4 + (0.35 if population < 24 else 0.05)
+	var starter_res_boost := 0.32 if population < 32 else 0.12
+	var raw_res := (labor_gap / labor_scale) * 1.25 + gap_r * 1.40 + starter_res_boost
 	demand_res = clampf(raw_res + get_tax_demand_modifier("res") + get_health_demand_modifier() + ord_res, -1.0, 1.0)
 
 	var surplus_workers := float(workers_available - total_jobs)
 	var goods_deficit := float(commercial_capacity - industrial_goods)
-	var export_boost := 0.40 if industrial_goods < 40 else 0.15
-	var raw_ind := (surplus_workers / labor_scale) * 1.1 + (goods_deficit / maxf(15.0, float(commercial_capacity + 10))) * 0.6 + export_boost
+	var export_drive := lerpf(0.26, 0.10, stage_t)
+	var raw_ind := (surplus_workers / labor_scale) * 0.55 \
+		+ (goods_deficit / maxf(18.0, float(commercial_capacity + 12))) * 0.45 \
+		+ gap_i * 2.20 \
+		+ export_drive
 	demand_ind = clampf(raw_ind + get_tax_demand_modifier("ind") + ord_ind, -1.0, 1.0)
 
-	var shopper_demand := float(population) * 0.55 - float(commercial_capacity)
-	var supply_support := clampf(float(industrial_goods - commercial_capacity) / 25.0, -0.4, 0.5)
+	var shopper_ratio := lerpf(0.32, 0.56, stage_t)
+	var shopper_demand := float(population) * shopper_ratio - float(commercial_capacity)
+	var supply_support := clampf(float(industrial_goods - commercial_capacity) / 40.0, -0.30, 0.22)
 	var congestion_drag := traffic_manager.get_commercial_demand_penalty() if traffic_manager else 0.0
-	var raw_com := (shopper_demand / maxf(15.0, float(population + 10))) * 1.2 + supply_support - congestion_drag
+	var raw_com := (shopper_demand / maxf(18.0, float(population + 12))) * 0.85 \
+		+ supply_support \
+		+ gap_c * 2.20 \
+		+ lerpf(0.04, 0.14, stage_t) \
+		- congestion_drag
 	demand_com = clampf(raw_com + get_tax_demand_modifier("com") + ord_com, -1.0, 1.0)
 
 
@@ -1783,6 +2166,8 @@ func _evaluate_radial_domain_for_parcel(
 	for s: ServiceBuildingManager.ServiceInstance in service_manager.services.values():
 		if s.spec == null or s.spec.service_domain != domain:
 			continue
+		if s.coverage_radius <= 0.5:
+			continue
 		if _get_service_island(s) != island_id:
 			continue
 		var eff_radius := get_effective_service_radius(s)
@@ -1790,7 +2175,8 @@ func _evaluate_radial_domain_for_parcel(
 		if d > eff_radius:
 			continue
 		any_in_range = true
-		if get_service_remaining_capacity(s) < required_load:
+		var avail := get_water_tower_available_capacity(s, island_id) if domain == BuildingSpec.ServiceDomain.WATER else get_service_remaining_capacity(s)
+		if avail < required_load:
 			continue
 		if d < best_dist:
 			best_dist = d
@@ -1819,11 +2205,14 @@ func _find_best_service_provider(
 	for s: ServiceBuildingManager.ServiceInstance in service_manager.services.values():
 		if s.spec == null or s.spec.service_domain != domain:
 			continue
+		if s.coverage_radius <= 0.5:
+			continue
 		if _get_service_island(s) != island_id:
 			continue
 		if s.spec_id == &"bus_stop" and traffic_manager and not traffic_manager.has_active_bus_depot_on_island(island_id):
 			continue
-		if get_service_remaining_capacity(s) < required_load:
+		var avail := get_water_tower_available_capacity(s, island_id) if domain == BuildingSpec.ServiceDomain.WATER else get_service_remaining_capacity(s)
+		if avail < required_load:
 			continue
 		var eff_radius := get_effective_service_radius(s)
 		var d := _distance_point_to_polygon(s.center, target_poly) if target_poly.size() >= 3 else pt.distance_to(s.center)
@@ -1856,35 +2245,19 @@ func get_budget_preview() -> Dictionary:
 				continue
 			match b.zone_type:
 				ZoneManager.ZoneType.RESIDENTIAL:
-					var b_pop := _get_residential_pop(b)
-					pop += b_pop
-					var base_res_tax := 78.0 if (b.merge_count >= 2 and b.tier_level >= 3) else (45.0 if b.merge_count >= 2 else 18.0)
-					inc_res_raw += base_res_tax * res_mult
+					var st := get_building_economy_stats(b)
+					pop += int(st["pop"])
+					inc_res_raw += float(st["base_tax"]) * res_mult
 				ZoneManager.ZoneType.COMMERCIAL:
-					if b.merge_count >= 3:
-						if b.tier_level >= 4:
-							jobs += 42
-							com_cap += 64
-						else:
-							jobs += 24
-							com_cap += 38
-					elif b.merge_count == 2:
-						jobs += 15
-						com_cap += 24
-					else:
-						jobs += 6
-						com_cap += 10
-					inc_com_raw += _get_commercial_base_tax(b) * com_mult
+					var st := get_building_economy_stats(b)
+					jobs += int(st["jobs"])
+					com_cap += int(st["com_cap"])
+					inc_com_raw += float(st["base_tax"]) * com_mult
 				ZoneManager.ZoneType.INDUSTRIAL:
-					var grade_goods_mult := 1.10 if b.tier_level >= 3 else 1.0
-					if b.merge_count >= 2:
-						jobs += 24
-						goods += int(round(34.0 * grade_goods_mult))
-						inc_ind_raw += 80.0 * ind_mult
-					else:
-						jobs += 10
-						goods += int(round(14.0 * grade_goods_mult))
-						inc_ind_raw += 35.0 * ind_mult
+					var st := get_building_economy_stats(b)
+					jobs += int(st["jobs"])
+					goods += int(st["goods"])
+					inc_ind_raw += float(st["base_tax"]) * ind_mult
 				ZoneManager.ZoneType.PARK:
 					park_upkeep += calculate_park_upkeep(b.area_sq_m)
 				ZoneManager.ZoneType.FARM:
@@ -1906,7 +2279,7 @@ func get_budget_preview() -> Dictionary:
 	if service_manager:
 		for s: ServiceBuildingManager.ServiceInstance in service_manager.services.values():
 			if s.spec != null:
-				jobs += s.spec.jobs_provided
+				jobs += s.jobs_provided
 				var dept := get_department_for_category(s.spec.category)
 				var fund := get_department_funding(dept)
 				dept_raw[dept] = float(dept_raw[dept]) + float(s.upkeep) * upkeep_mult * fund
@@ -2013,12 +2386,18 @@ func _get_domain_weight(zone_type: ZoneManager.ZoneType, domain: BuildingSpec.Se
 func _sample_pollution_at(pt: Vector2) -> float:
 	var total := 0.0
 
+	var poll_scale := get_pollution_scale_factor()
+	var poll_rad_scale := get_pollution_radius_scale_factor()
+
 	if service_manager:
 		for s: ServiceBuildingManager.ServiceInstance in service_manager.services.values():
 			if s.spec != null and not is_zero_approx(s.spec.pollution) and s.spec.pollution_radius > 0.0:
+				var is_sink := s.spec.pollution < 0.0
+				var eff_rad := s.spec.pollution_radius if is_sink else (s.spec.pollution_radius * poll_rad_scale)
+				var eff_str := s.spec.pollution if is_sink else (s.spec.pollution * poll_scale)
 				var d := pt.distance_to(s.center)
-				if d < s.spec.pollution_radius:
-					total += s.spec.pollution * (1.0 - d / s.spec.pollution_radius)
+				if d < eff_rad:
+					total += eff_str * (1.0 - d / eff_rad)
 
 	if building_manager:
 		var edu_poll_mult := get_education_pollution_multiplier()
@@ -2029,8 +2408,8 @@ func _sample_pollution_at(pt: Vector2) -> float:
 				continue
 			if b.zone_type == ZoneManager.ZoneType.INDUSTRIAL:
 				var grade_poll_mult := 0.55 if b.tier_level >= 3 else (0.75 if b.tier_level == 2 else 1.0)
-				var strength := 34.0 if b.merge_count >= 2 else 18.0
-				var rad := (45.0 if b.merge_count >= 2 else 32.0) * edu_poll_mult * grade_poll_mult
+				var strength := (34.0 if b.merge_count >= 2 else 18.0) * poll_scale
+				var rad := (45.0 if b.merge_count >= 2 else 32.0) * edu_poll_mult * grade_poll_mult * poll_rad_scale
 				if heavy_sub_active:
 					rad *= 1.25
 				if clean_air_active:
@@ -2061,19 +2440,25 @@ func _sample_pollution_at(pt: Vector2) -> float:
 	return maxf(0.0, total)
 
 
-func _sample_land_value_bonus_at(pt: Vector2, island_id: int) -> float:
+func _sample_land_value_bonus_at(pt: Vector2, island_id: int, zone_type: ZoneManager.ZoneType = ZoneManager.ZoneType.NONE) -> float:
 	var bonus := 0.0
 
 	if service_manager:
 		for s: ServiceBuildingManager.ServiceInstance in service_manager.services.values():
-			if s.spec == null or is_zero_approx(s.spec.land_value_delta):
+			if s.spec == null or is_zero_approx(s.land_value_delta):
 				continue
 			if _get_service_island(s) != island_id:
 				continue
+			# Factories tolerate industrial utilities (Power Plants, Water Plants, Ports) next door
+			if zone_type == ZoneManager.ZoneType.INDUSTRIAL and s.land_value_delta < 0.0:
+				continue
 			var eff_radius := get_effective_service_radius(s)
+			var lv_radius := eff_radius if eff_radius > 0.5 else 36.0
+			if s.land_value_delta < 0.0:
+				lv_radius = minf(s.spec.pollution_radius, 48.0) if s.spec.pollution_radius > 0.5 else minf(lv_radius, 42.0)
 			var d := pt.distance_to(s.center)
-			if d <= eff_radius:
-				bonus += (s.spec.land_value_delta / 100.0) * (1.0 - 0.5 * (d / maxf(1.0, eff_radius)))
+			if d <= lv_radius:
+				bonus += (s.land_value_delta / 100.0) * (1.0 - 0.5 * (d / maxf(1.0, lv_radius)))
 
 	if building_manager:
 		var blight_total := 0.0

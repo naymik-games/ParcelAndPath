@@ -14,6 +14,7 @@ var demolish_mode: bool = false
 
 var _candidate: Dictionary = {}
 var _ghost_building_inst: MeshInstance3D
+var _ghost_rotor_inst: MeshInstance3D
 var _ghost_ring_inst: MeshInstance3D
 var _ground_plane := Plane(Vector3.UP, 0.0)
 
@@ -23,6 +24,11 @@ func _ready() -> void:
 	_ghost_building_inst.name = "ServiceGhostBuilding"
 	_ghost_building_inst.visible = false
 	add_child(_ghost_building_inst)
+
+	_ghost_rotor_inst = MeshInstance3D.new()
+	_ghost_rotor_inst.name = "ServiceGhostRotor"
+	_ghost_rotor_inst.visible = false
+	_ghost_building_inst.add_child(_ghost_rotor_inst)
 
 	_ghost_ring_inst = MeshInstance3D.new()
 	_ghost_ring_inst.name = "ServiceGhostCoverage"
@@ -128,7 +134,7 @@ func _handle_pointer(screen_pos: Vector2, is_action_down: bool) -> void:
 		if is_action_down:
 			var existing := service_manager.get_service_at(cursor)
 			if existing != null:
-				var refund_amt := economy_manager.get_service_refund(existing.spec_id) if economy_manager else 0
+				var refund_amt := economy_manager.get_service_instance_refund(existing) if economy_manager else 0
 				if service_manager.remove_service(existing.id) and economy_manager:
 					economy_manager.refund(refund_amt)
 		return
@@ -157,10 +163,12 @@ func _update_ghost_visuals() -> void:
 	var valid: bool = _candidate.get("valid", false) and affordable
 	var center: Vector2 = _candidate["center"]
 	var normal: Vector2 = _candidate["normal"]
+	var base_y := 0.04
+
 	var z_axis := Vector3(normal.x, 0.0, normal.y).normalized()
 	var y_axis := Vector3.UP
 	var x_axis := y_axis.cross(z_axis).normalized()
-	var xform := Transform3D(Basis(x_axis, y_axis, z_axis), Vector3(center.x, 0.04, center.y))
+	var xform := Transform3D(Basis(x_axis, y_axis, z_axis), Vector3(center.x, base_y, center.y))
 
 	_ghost_building_inst.mesh = template["mesh"]
 	_ghost_building_inst.transform = xform
@@ -171,6 +179,15 @@ func _update_ghost_visuals() -> void:
 	ghost_mat.albedo_color = Color(0.75, 1.0, 0.80, 0.78) if valid else Color(1.0, 0.45, 0.45, 0.72)
 	_ghost_building_inst.material_override = ghost_mat
 	_ghost_building_inst.visible = true
+
+	if _ghost_rotor_inst != null:
+		if template.has("rotor_mesh"):
+			_ghost_rotor_inst.mesh = template["rotor_mesh"]
+			_ghost_rotor_inst.position = template.get("rotor_offset", Vector3(0.0, 10.6, -1.25))
+			_ghost_rotor_inst.material_override = ghost_mat
+			_ghost_rotor_inst.visible = true
+		else:
+			_ghost_rotor_inst.visible = false
 
 	# Power conducts through connected roads and contiguous zones/structures (no circular radius ring)
 	if spec.service_domain == BuildingSpec.ServiceDomain.POWER or spec.coverage_radius <= 0.5:
@@ -188,7 +205,7 @@ func _update_ghost_visuals() -> void:
 		_ghost_ring_inst.visible = true
 
 	if valid:
-		confirmation_changed.emit(true, Vector3(center.x, 0.2, center.y), cost)
+		confirmation_changed.emit(true, Vector3(center.x, base_y + 0.16, center.y), cost)
 	else:
 		confirmation_changed.emit(false, Vector3.ZERO, 0)
 
@@ -201,10 +218,19 @@ func _build_coverage_ring(radius: float, col: Color) -> ArrayMesh:
 	for i in range(sides):
 		var a0 := (float(i) / float(sides)) * TAU
 		var a1 := (float(i + 1) / float(sides)) * TAU
-		var p0_in := Vector3(cos(a0) * inner, 0.0, sin(a0) * inner)
-		var p1_in := Vector3(cos(a1) * inner, 0.0, sin(a1) * inner)
-		var p0_out := Vector3(cos(a0) * radius, 0.0, sin(a0) * radius)
-		var p1_out := Vector3(cos(a1) * radius, 0.0, sin(a1) * radius)
+		var x0_in := cos(a0) * inner
+		var z0_in := sin(a0) * inner
+		var x1_in := cos(a1) * inner
+		var z1_in := sin(a1) * inner
+		var x0_out := cos(a0) * radius
+		var z0_out := sin(a0) * radius
+		var x1_out := cos(a1) * radius
+		var z1_out := sin(a1) * radius
+
+		var p0_in := Vector3(x0_in, 0.0, z0_in)
+		var p1_in := Vector3(x1_in, 0.0, z1_in)
+		var p0_out := Vector3(x0_out, 0.0, z0_out)
+		var p1_out := Vector3(x1_out, 0.0, z1_out)
 
 		st.set_color(col)
 		st.add_vertex(p0_in)

@@ -69,6 +69,11 @@ const TOOL_ICONS := {
 	# Services Sub-Menu
 	"water": ICON_DIR + "water.svg",
 	"water_tower": ICON_DIR + "water.svg",
+	"water_treatment": ICON_DIR + "water_treatment.svg",
+	"water_treatment_plant": ICON_DIR + "water_treatment.svg",
+	"water_plant": ICON_DIR + "water_treatment.svg",
+	"wind": ICON_DIR + "wind_turbine.svg",
+	"wind_turbine": ICON_DIR + "wind_turbine.svg",
 	"power": ICON_DIR + "power.svg",
 	"power_plant": ICON_DIR + "power.svg",
 	"recycling": ICON_DIR + "recycling.svg",

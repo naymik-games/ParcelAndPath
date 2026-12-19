@@ -194,7 +194,7 @@ func _build_toolbars() -> void:
 		)
 		z_btn.tooltip_text = "%s Zone" % z_entry["label"]
 
-	# 3. Services Sub-Menu (2x6 Grid)
+	# 3. Services Sub-Menu (2-row Grid: 7 columns)
 	_services_bar = PanelContainer.new()
 	_services_bar.visible = false
 	_services_bar.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
@@ -206,7 +206,7 @@ func _build_toolbars() -> void:
 	add_child(_services_bar)
 
 	var srv_grid := GridContainer.new()
-	srv_grid.columns = 6
+	srv_grid.columns = 7
 	srv_grid.add_theme_constant_override("h_separation", 6)
 	srv_grid.add_theme_constant_override("v_separation", 6)
 	_services_bar.add_child(srv_grid)
@@ -228,12 +228,23 @@ func _build_toolbars() -> void:
 			Vector2(70.0, 60.0),
 			spec.accent_color
 		)
-		var coast_tag := " | Coastline" if spec.requires_coast else ""
-		btn.tooltip_text = "%s ($%s | Upkeep $%s/mo%s)" % [
+		var extra_tip := ""
+		if spec.requires_coast:
+			extra_tip = " | Coastline"
+		elif spec.id == &"water_treatment_plant":
+			extra_tip = " | Boosts Water Towers"
+		elif spec.id == &"wind_turbine":
+			extra_tip = " | Clean Grid Power"
+		elif spec.service_domain == BuildingSpec.ServiceDomain.POWER:
+			extra_tip = " | Grid Power"
+		elif spec.is_upgradable():
+			extra_tip = " | Upgradable"
+		btn.tooltip_text = "%s ($%s | Cap %s | Upkeep $%s/mo%s)" % [
 			spec.display_name,
 			UITheme.format_int(spec.build_cost),
+			UITheme.format_int(spec.capacity),
 			UITheme.format_int(spec.upkeep),
-			coast_tag
+			extra_tip
 		]
 
 	# 4. Main Bottom-Left Build Dock
@@ -321,7 +332,7 @@ func _build_toolbars() -> void:
 
 	_road_straight_btn = Button.new()
 	_road_straight_btn.text = "Straight"
-	_road_straight_btn.tooltip_text = "Straight Multi-Point Road (C)"
+	_road_straight_btn.tooltip_text = "Straight Road — Drag to draw, pull center handle to bend (C)"
 	_road_straight_btn.toggle_mode = true
 	_road_straight_btn.button_group = _road_style_group
 	_road_straight_btn.custom_minimum_size = Vector2(64, 32)
@@ -335,7 +346,7 @@ func _build_toolbars() -> void:
 
 	_road_curve_btn = Button.new()
 	_road_curve_btn.text = "Curve"
-	_road_curve_btn.tooltip_text = "Curved Road — Start, Bend, End (C)"
+	_road_curve_btn.tooltip_text = "Curved Road — Auto-curves smoothly, drag center handle to adjust (C)"
 	_road_curve_btn.toggle_mode = true
 	_road_curve_btn.button_group = _road_style_group
 	_road_curve_btn.custom_minimum_size = Vector2(56, 32)
@@ -560,12 +571,18 @@ func _set_service_tool(spec_id: StringName) -> void:
 				extra_note = "  |  Requires Bus Depot on road network"
 			elif spec.id == &"bus_depot":
 				extra_note = "  |  Activates & boosts Bus Stop traffic relief"
+			elif spec.id == &"water_treatment_plant":
+				extra_note = "  |  Boosts all Water Towers on road network (No radius)"
+			elif spec.is_upgradable():
+				extra_note = "  |  Upgradable in place (Lv.1–%d)" % spec.get_max_level()
 			var disp_cost := economy_manager.get_service_cost(spec_id) if economy_manager else spec.build_cost
 			var cost_str := "Free" if disp_cost == 0 else "$%s" % UITheme.format_int(disp_cost)
 			var upkeep_str := "$0/mo" if (economy_manager and economy_manager.is_sandbox()) else "$%s/mo" % UITheme.format_int(spec.upkeep)
-			service_preview_requested.emit("%s — Cost: %s  |  Upkeep: %s%s" % [
+			var cap_label := "Pool: +%s" % UITheme.format_int(spec.capacity) if spec.id == &"water_treatment_plant" else "Cap: %s" % UITheme.format_int(spec.capacity)
+			service_preview_requested.emit("%s — Cost: %s  |  %s  |  Upkeep: %s%s" % [
 				spec.display_name,
 				cost_str,
+				cap_label,
 				upkeep_str,
 				extra_note
 			])

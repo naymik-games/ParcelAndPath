@@ -25,7 +25,7 @@ class ArterialAStar extends AStar2D:
 @export var economy_manager: EconomyManager
 
 @export_group("Capacity & Weights")
-@export var capacity_per_road_width: float = 20.0
+@export var capacity_per_road_width: float = 28.0
 @export var avenue_capacity_multiplier: float = 1.33
 @export var avenue_routing_cost_multiplier: float = 0.75
 @export var freight_vehicle_weight: float = 1.35
@@ -181,6 +181,8 @@ func get_bus_stop_inspection(srv: ServiceBuildingManager.ServiceInstance) -> Dic
 	var trips_in_range := 0.0
 	if building_manager and isl != -1:
 		for b: BuildingManager.BuildingInstance in building_manager.buildings.values():
+			if b.is_abandoned:
+				continue
 			if b.zone_type != ZoneManager.ZoneType.RESIDENTIAL \
 			and b.zone_type != ZoneManager.ZoneType.COMMERCIAL \
 			and b.zone_type != ZoneManager.ZoneType.INDUSTRIAL:
@@ -190,8 +192,9 @@ func get_bus_stop_inspection(srv: ServiceBuildingManager.ServiceInstance) -> Dic
 			if b.center.distance_to(srv.center) <= eff_radius:
 				rci_count += 1
 				if b.zone_type == ZoneManager.ZoneType.RESIDENTIAL:
-					var pop := 20.0 if b.merge_count >= 2 else 8.0
-					trips_in_range += roundf(pop * 0.60) + roundf(pop * 0.55)
+					var pop := float(economy_manager.get_building_economy_stats(b)["pop"]) if economy_manager != null else (20.0 if b.merge_count >= 2 else 8.0)
+					var t_scale := economy_manager.get_traffic_scale_factor() if economy_manager != null else 1.0
+					trips_in_range += (roundf(pop * 0.60) + roundf(pop * 0.55)) * t_scale
 
 	var base_eff := get_bus_stop_efficiency(isl)
 	var density_mult := clampf(0.65 + 0.07 * float(rci_count), 0.65, 1.0)
@@ -219,7 +222,8 @@ func get_segment_pollution_strength(seg_id: int) -> float:
 	if congestion <= TRAFFIC_POLLUTION_THRESHOLD:
 		return 0.0
 	var excess := clampf((congestion - TRAFFIC_POLLUTION_THRESHOLD) / 0.75, 0.0, 1.0)
-	return excess * TRAFFIC_POLLUTION_MAX_STRENGTH
+	var poll_scale := economy_manager.get_pollution_scale_factor() if economy_manager != null else 1.0
+	return excess * TRAFFIC_POLLUTION_MAX_STRENGTH * poll_scale
 
 
 func get_bus_depot_inspection(srv: ServiceBuildingManager.ServiceInstance) -> Dictionary:
@@ -308,6 +312,8 @@ func simulate_traffic() -> void:
 	# Pre-count RCI buildings inside each Bus Stop's coverage radius (scales stop effectiveness)
 	if building_manager and not bus_stops_by_island.is_empty():
 		for b: BuildingManager.BuildingInstance in building_manager.buildings.values():
+			if b.is_abandoned:
+				continue
 			if b.zone_type != ZoneManager.ZoneType.RESIDENTIAL \
 			and b.zone_type != ZoneManager.ZoneType.COMMERCIAL \
 			and b.zone_type != ZoneManager.ZoneType.INDUSTRIAL:
@@ -321,9 +327,12 @@ func simulate_traffic() -> void:
 
 	# 2. Aggregate node-level supplies & demands per road island
 	var island_buckets: Dictionary = {}
+	var traffic_scale := economy_manager.get_traffic_scale_factor() if economy_manager != null else 1.0
 
 	if building_manager:
 		for b: BuildingManager.BuildingInstance in building_manager.buildings.values():
+			if b.is_abandoned:
+				continue
 			var isl := _get_building_island(b)
 			if isl == -1:
 				continue
@@ -335,9 +344,9 @@ func simulate_traffic() -> void:
 
 			match b.zone_type:
 				ZoneManager.ZoneType.RESIDENTIAL:
-					var pop := 20.0 if b.merge_count >= 2 else 8.0
-					var workers := roundf(pop * 0.60)
-					var shoppers := roundf(pop * 0.55)
+					var pop := float(economy_manager.get_building_economy_stats(b)["pop"]) if economy_manager != null else (20.0 if b.merge_count >= 2 else 8.0)
+					var workers := roundf(pop * 0.60) * traffic_scale
+					var shoppers := roundf(pop * 0.55) * traffic_scale
 					var total_trips := workers + shoppers
 					var diverted := _apply_bus_stop_relief(b.center, isl, total_trips, bus_stops_by_island)
 					if diverted > 0.0 and total_trips > 0.0:
@@ -350,7 +359,11 @@ func simulate_traffic() -> void:
 				ZoneManager.ZoneType.COMMERCIAL:
 					var jobs := 6.0
 					var cap := 10.0
-					if b.merge_count >= 3:
+					if economy_manager != null:
+						var c_st := economy_manager.get_building_economy_stats(b)
+						jobs = float(c_st["jobs"])
+						cap = float(c_st["com_cap"])
+					elif b.merge_count >= 3:
 						jobs = 24.0
 						cap = 38.0
 					elif b.merge_count == 2:
@@ -363,6 +376,10 @@ func simulate_traffic() -> void:
 				ZoneManager.ZoneType.INDUSTRIAL:
 					var jobs := 24.0 if b.merge_count >= 2 else 10.0
 					var goods := 34.0 if b.merge_count >= 2 else 14.0
+					if economy_manager != null:
+						var i_st := economy_manager.get_building_economy_stats(b)
+						jobs = float(i_st["jobs"])
+						goods = float(i_st["goods"])
 					_add_node_value(bucket["jobs"], node_id, jobs)
 					_add_node_value(bucket["goods_out"], node_id, goods)
 
@@ -414,10 +431,11 @@ func simulate_traffic() -> void:
 		_route_trip_layer(bucket["shoppers"], bucket["retail"], 1.0)
 
 		# Freight goes to local Commercial stores first; leftover goods export via Port/Airport
+		var freight_weight := freight_vehicle_weight * traffic_scale
 		var goods_supply: Dictionary = bucket["goods_out"]
-		_route_trip_layer(goods_supply, bucket["goods_in"], freight_vehicle_weight)
+		_route_trip_layer(goods_supply, bucket["goods_in"], freight_weight)
 		if not goods_supply.is_empty() and not (bucket["exports"] as Dictionary).is_empty():
-			_route_trip_layer(goods_supply, bucket["exports"], freight_vehicle_weight)
+			_route_trip_layer(goods_supply, bucket["exports"], freight_weight)
 
 
 func _apply_bus_stop_relief(

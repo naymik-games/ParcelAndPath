@@ -2,6 +2,7 @@ class_name SetupMenuUI
 extends Control
 
 signal play_requested(city_name: String, difficulty: EconomyManager.Difficulty)
+signal map_size_changed(preset: MapGenerator.MapSize)
 signal terrain_toggled(include_river: bool, include_coast: bool, spawn_lake: bool)
 signal regenerate_requested(seed_text: String, include_river: bool, include_coast: bool, spawn_lake: bool)
 signal load_slot_requested(slot_id: String)
@@ -17,6 +18,8 @@ var _seed_input: LineEdit
 var _selected_difficulty: EconomyManager.Difficulty = EconomyManager.Difficulty.CASUAL
 var _difficulty_buttons: Dictionary = {}
 var _difficulty_desc_label: Label
+var _selected_map_size: MapGenerator.MapSize = MapGenerator.MapSize.MEDIUM
+var _map_size_buttons: Dictionary = {}
 var _river_toggle: CheckBox
 var _coast_toggle: CheckBox
 var _lake_toggle: CheckBox
@@ -49,6 +52,7 @@ func set_menu_visible(is_visible: bool) -> void:
 
 func get_terrain_options() -> Dictionary:
 	return {
+		"map_size_preset": _selected_map_size,
 		"include_river": _river_toggle.button_pressed if _river_toggle else true,
 		"include_coast": _coast_toggle.button_pressed if _coast_toggle else true,
 		"spawn_lake": _lake_toggle.button_pressed if _lake_toggle else true,
@@ -66,11 +70,13 @@ func sync_from_loaded_city(
 	seed_val: int,
 	include_river: bool,
 	include_coast: bool,
-	spawn_lake: bool
+	spawn_lake: bool,
+	map_size_preset: MapGenerator.MapSize = MapGenerator.MapSize.SMALL
 ) -> void:
 	if _city_name_input:
 		_city_name_input.text = city_name
 	_select_difficulty(difficulty)
+	_select_map_size(map_size_preset, false)
 	if _river_toggle:
 		_river_toggle.set_pressed_no_signal(include_river)
 	if _coast_toggle:
@@ -285,6 +291,37 @@ func _build_setup_card() -> void:
 	_seed_input.text_submitted.connect(func(_txt: String) -> void: _emit_regenerate())
 	seed_group.add_child(_seed_input)
 
+	var size_group := VBoxContainer.new()
+	size_group.add_theme_constant_override("separation", 5)
+	vbox.add_child(size_group)
+	size_group.add_child(UITheme.make_kicker_label("MAP SIZE"))
+
+	var size_row := HBoxContainer.new()
+	size_row.add_theme_constant_override("separation", 6)
+	size_group.add_child(size_row)
+
+	var size_btn_group := ButtonGroup.new()
+	var size_entries := [
+		{ "label": "Small", "preset": MapGenerator.MapSize.SMALL },
+		{ "label": "Medium", "preset": MapGenerator.MapSize.MEDIUM },
+		{ "label": "Large", "preset": MapGenerator.MapSize.LARGE },
+	]
+	for entry: Dictionary in size_entries:
+		var p_val: MapGenerator.MapSize = entry["preset"]
+		var s_btn := Button.new()
+		s_btn.text = entry["label"]
+		s_btn.toggle_mode = true
+		s_btn.button_group = size_btn_group
+		s_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		s_btn.custom_minimum_size = Vector2(0, 30)
+		UITheme.apply_stone_button_style(s_btn, true, 6)
+		s_btn.add_theme_font_size_override("font_size", 12)
+		s_btn.pressed.connect(func() -> void: _select_map_size(p_val, true))
+		size_row.add_child(s_btn)
+		_map_size_buttons[p_val] = s_btn
+
+	_select_map_size(MapGenerator.MapSize.MEDIUM, false)
+
 	var terrain_group := VBoxContainer.new()
 	terrain_group.add_theme_constant_override("separation", 6)
 	vbox.add_child(terrain_group)
@@ -347,9 +384,19 @@ func _select_difficulty(diff: EconomyManager.Difficulty) -> void:
 			EconomyManager.Difficulty.SANDBOX:
 				_difficulty_desc_label.text = "Unlimited funds, natural RCI & utility simulation, plus optional Instant Build."
 			EconomyManager.Difficulty.CASUAL:
-				_difficulty_desc_label.text = "$15,000 start, balanced upkeep, and standard citizen & traffic tolerances."
+				_difficulty_desc_label.text = "$22,000 start, balanced upkeep, and standard citizen & traffic tolerances."
 			EconomyManager.Difficulty.EXPERT:
-				_difficulty_desc_label.text = "$9,500 start, +30% upkeep, 25% refunds, debt lock, and civic-gated density."
+				_difficulty_desc_label.text = "$12,500 start, +30% upkeep, 25% refunds, debt lock, and civic-gated density."
+
+
+func _select_map_size(preset: MapGenerator.MapSize, emit_change: bool) -> void:
+	var changed := _selected_map_size != preset
+	_selected_map_size = preset
+	if _map_size_buttons.has(preset):
+		var btn: Button = _map_size_buttons[preset]
+		btn.set_pressed_no_signal(true)
+	if emit_change and changed:
+		map_size_changed.emit(preset)
 
 
 func _on_terrain_option_toggled(_on: bool) -> void:

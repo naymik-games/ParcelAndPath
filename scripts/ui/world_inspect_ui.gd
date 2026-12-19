@@ -2,12 +2,16 @@ class_name WorldInspectUI
 extends Control
 
 signal road_upgrade_requested(segment_id: int)
+signal service_upgrade_requested(service_id: int)
 signal build_confirmed()
 signal build_cancelled()
 signal build_undo()
+signal selection_changed(kind: String, target_id: int)
+signal selection_cleared()
 
 var camera: Camera3D
 var camera_rig: MapCameraRig
+var map_generator: MapGenerator
 var road_network: RoadNetwork
 var road_builder: RoadBuilder
 var zone_manager: ZoneManager
@@ -31,8 +35,10 @@ var _confirm_box: PanelContainer
 var _confirm_cost_row: HBoxContainer
 var _confirm_cost_label: Label
 var _confirm_undo_btn: Button
+var _confirm_ok_btn: Button
 var _confirm_world_pos := Vector3.ZERO
 var _inspected_service_id: int = -1
+var _pending_upgrade_service_id: int = -1
 
 
 func _ready() -> void:
@@ -53,10 +59,15 @@ func set_play_active(active: bool) -> void:
 func show_notice(message: String, is_service_preview: bool = false) -> void:
 	if _inspect_panel == null or _inspect_label == null:
 		return
+	if _pending_upgrade_service_id != -1:
+		_clear_pending_service_upgrade()
 	_showing_service_preview = is_service_preview
+	var had_selection := (_inspected_road_seg_id != -1 or _inspected_service_id != -1 or _inspected_parcel_id != -1)
 	_inspected_road_seg_id = -1
 	_inspected_service_id = -1
 	_inspected_parcel_id = -1
+	if had_selection or is_service_preview:
+		selection_cleared.emit()
 	if _inspect_action_btn:
 		_inspect_action_btn.visible = false
 	if message.is_empty():
@@ -69,6 +80,8 @@ func show_notice(message: String, is_service_preview: bool = false) -> void:
 func hide_inspect(only_if_service_preview: bool = false) -> void:
 	if only_if_service_preview and not _showing_service_preview:
 		return
+	if _pending_upgrade_service_id != -1:
+		_clear_pending_service_upgrade()
 	_showing_service_preview = false
 	_inspected_road_seg_id = -1
 	_inspected_service_id = -1
@@ -77,14 +90,49 @@ func hide_inspect(only_if_service_preview: bool = false) -> void:
 		_inspect_action_btn.visible = false
 	if _inspect_panel:
 		_inspect_panel.visible = false
+	selection_cleared.emit()
 
 
-func set_confirmation(active: bool, end_world_pos: Vector3, cost: int = 0, can_undo: bool = false) -> void:
+func has_pending_service_upgrade() -> bool:
+	return _pending_upgrade_service_id != -1
+
+
+func confirm_pending_service_upgrade() -> void:
+	if _pending_upgrade_service_id == -1:
+		return
+	var target_id := _pending_upgrade_service_id
+	_clear_pending_service_upgrade()
+	service_upgrade_requested.emit(target_id)
+
+
+func cancel_pending_service_upgrade() -> void:
+	if _pending_upgrade_service_id == -1:
+		return
+	var target_id := _pending_upgrade_service_id
+	_clear_pending_service_upgrade()
+	if service_manager != null and service_manager.services.has(target_id):
+		_inspect_service(service_manager.services[target_id])
+	else:
+		hide_inspect()
+
+
+func _clear_pending_service_upgrade() -> void:
+	_pending_upgrade_service_id = -1
+	if _confirm_box:
+		_confirm_box.visible = false
+	if _confirm_ok_btn:
+		_confirm_ok_btn.text = "✓ Build"
+
+
+func set_confirmation(active: bool, end_world_pos: Vector3, cost: int = 0, can_undo: bool = false, ok_label: String = "✓ Build", can_confirm: bool = true) -> void:
 	_confirm_world_pos = end_world_pos
 	if _confirm_box:
 		_confirm_box.visible = active
 	if _confirm_undo_btn:
 		_confirm_undo_btn.visible = active and can_undo
+	if _confirm_ok_btn:
+		_confirm_ok_btn.text = ok_label
+		_confirm_ok_btn.disabled = not can_confirm
 	var is_sb := economy_manager != null and economy_manager.is_sandbox()
 	if _confirm_cost_row:
 		_confirm_cost_row.visible = cost > 0 or is_sb
@@ -96,6 +144,15 @@ func set_confirmation(active: bool, end_world_pos: Vector3, cost: int = 0, can_u
 
 func refresh_active_inspect() -> void:
 	if not _play_active or _inspect_panel == null or not _inspect_panel.visible:
+		return
+	if _pending_upgrade_service_id != -1:
+		if service_manager == null or economy_manager == null or not service_manager.services.has(_pending_upgrade_service_id):
+			hide_inspect()
+			return
+		var pending_srv: ServiceBuildingManager.ServiceInstance = service_manager.services[_pending_upgrade_service_id]
+		var upg_cost := economy_manager.get_service_upgrade_cost(pending_srv)
+		if not service_manager.can_upgrade_service(_pending_upgrade_service_id) or not economy_manager.can_afford(upg_cost):
+			cancel_pending_service_upgrade()
 		return
 	if _inspected_service_id != -1 and service_manager != null and economy_manager != null:
 		var srv: ServiceBuildingManager.ServiceInstance = service_manager.services.get(_inspected_service_id)
@@ -112,6 +169,51 @@ func refresh_active_inspect() -> void:
 			hide_inspect()
 
 
+func inspect_service_by_id(service_id: int) -> void:
+	if service_manager == null or not service_manager.services.has(service_id):
+		hide_inspect()
+		return
+	_inspect_service(service_manager.services[service_id])
+
+
+func _begin_service_upgrade_confirm(service_id: int) -> void:
+	if service_manager == null or economy_manager == null:
+		return
+	var srv: ServiceBuildingManager.ServiceInstance = service_manager.services.get(service_id)
+	if srv == null or srv.spec == null or not service_manager.can_upgrade_service(service_id):
+		return
+	var upg_cost := economy_manager.get_service_upgrade_cost(srv)
+	if not economy_manager.can_afford(upg_cost):
+		return
+
+	var next_lvl := srv.upgrade_level + 1
+	var next_stats := srv.spec.get_level_stats(next_lvl)
+	var dept := economy_manager.get_department_for_category(srv.spec.category)
+	var cap_mult := economy_manager.get_department_capacity_multiplier(dept)
+	var upkeep_mult := float(economy_manager.get_mode_rules()["upkeep_multiplier"])
+	var fund := economy_manager.get_department_funding(dept)
+
+	var curr_cap := economy_manager.get_effective_service_capacity(srv)
+	var next_cap := maxi(1, int(round(float(int(next_stats["capacity"])) * cap_mult)))
+	var curr_upkeep := economy_manager.get_effective_service_upkeep(srv)
+	var next_upkeep := 0 if upkeep_mult <= 0.0 else int(round(float(int(next_stats["upkeep"])) * upkeep_mult * fund))
+
+	_pending_upgrade_service_id = srv.id
+	if _inspect_action_btn:
+		_inspect_action_btn.visible = false
+	_inspect_label.text = "Upgrade %s → %s (Lv.%d)  |  Cap: %s → %s  |  Upkeep: $%s → $%s/mo" % [
+		srv.get_display_name(),
+		String(next_stats["display_name"]),
+		next_lvl,
+		UITheme.format_int(curr_cap),
+		UITheme.format_int(next_cap),
+		UITheme.format_int(curr_upkeep),
+		UITheme.format_int(next_upkeep),
+	]
+	_inspect_panel.visible = true
+	set_confirmation(true, Vector3(srv.center.x, 0.2, srv.center.y), upg_cost, false, "✓ Upgrade")
+
+
 func _inspect_service(srv: ServiceBuildingManager.ServiceInstance) -> void:
 	if srv == null or srv.spec == null or economy_manager == null:
 		return
@@ -120,6 +222,7 @@ func _inspect_service(srv: ServiceBuildingManager.ServiceInstance) -> void:
 	_inspected_road_seg_id = -1
 	_inspected_parcel_id = -1
 	_inspected_service_id = srv.id
+	selection_changed.emit("service", srv.id)
 	if _inspect_action_btn:
 		_inspect_action_btn.visible = false
 
@@ -190,16 +293,86 @@ func _inspect_service(srv: ServiceBuildingManager.ServiceInstance) -> void:
 		_inspect_panel.visible = true
 		return
 
+	if srv.spec_id == &"water_treatment_plant":
+		economy_manager.recalculate_service_loads()
+		var isl := economy_manager.get_service_island(srv)
+		var pool := economy_manager.get_water_pool_stats(isl)
+		var towers := int(pool["tower_count"])
+		if towers <= 0:
+			_inspect_label.text = "%s — Idle (Needs Water Towers on road network)  |  Pool: +%s  |  Upkeep: $%d/mo%s" % [
+				srv.get_display_name(),
+				UITheme.format_int(eff_cap),
+				disp_upkeep,
+				fund_tag,
+			]
+		else:
+			_inspect_label.text = "%s — Water Pool: %s / %s  |  Boosting %d Water Tower%s  |  Upkeep: $%d/mo%s" % [
+				srv.get_display_name(),
+				UITheme.format_int(int(pool["used"])),
+				UITheme.format_int(int(pool["capacity"])),
+				towers,
+				"s" if towers != 1 else "",
+				disp_upkeep,
+				fund_tag,
+			]
+		_inspect_panel.visible = true
+		return
+
+	if srv.spec_id == &"water_tower":
+		economy_manager.recalculate_service_loads()
+		var total_used: int = economy_manager.service_used_capacity.get(srv.id, 0)
+		var local_used := economy_manager.get_water_tower_local_used(srv)
+		var plant_draw: int = economy_manager.water_tower_plant_draw.get(srv.id, 0)
+		var isl := economy_manager.get_service_island(srv)
+		var pool := economy_manager.get_water_pool_stats(isl)
+		if bool(pool["has_plant"]):
+			var load_str := "%d (%d local + %d plant)" % [total_used, local_used, plant_draw] if plant_draw > 0 else "%d / %d" % [total_used, eff_cap]
+			_inspect_label.text = "%s — Load: %s  |  Plant Pool Avail: %s  |  Range: %dm  |  Upkeep: $%d/mo%s" % [
+				srv.get_display_name(),
+				load_str,
+				UITheme.format_int(int(pool["remaining"])),
+				eff_radius,
+				disp_upkeep,
+				fund_tag,
+			]
+		else:
+			_inspect_label.text = "%s — Load: %d / %d  |  Range: %dm  |  Upkeep: $%d/mo%s" % [
+				srv.get_display_name(),
+				total_used,
+				eff_cap,
+				eff_radius,
+				disp_upkeep,
+				fund_tag,
+			]
+		_inspect_panel.visible = true
+		return
+
 	economy_manager.recalculate_service_loads()
 	var used: int = economy_manager.service_used_capacity.get(srv.id, 0)
+	var title_name := srv.get_display_name()
+	if srv.spec.is_upgradable():
+		var max_lvl := srv.spec.get_max_level()
+		if srv.upgrade_level >= max_lvl:
+			title_name = "%s (Lv.%d · Max)" % [title_name, srv.upgrade_level]
+		else:
+			title_name = "%s (Lv.%d/%d)" % [title_name, srv.upgrade_level, max_lvl]
 	_inspect_label.text = "%s — Load: %d / %d  |  Range: %dm  |  Upkeep: $%d/mo%s" % [
-		srv.spec.display_name,
+		title_name,
 		used,
 		eff_cap,
 		eff_radius,
 		disp_upkeep,
 		fund_tag,
 	]
+
+	if _inspect_action_btn and service_manager != null and service_manager.can_upgrade_service(srv.id):
+		var upg_cost := economy_manager.get_service_upgrade_cost(srv)
+		var next_lvl := srv.upgrade_level + 1
+		var can_afford := economy_manager.can_afford(upg_cost)
+		_inspect_action_btn.text = "Upgrade Lv.%d (Free)" % next_lvl if upg_cost == 0 else "Upgrade Lv.%d ($%s)" % [next_lvl, UITheme.format_int(upg_cost)]
+		_inspect_action_btn.disabled = not can_afford
+		_inspect_action_btn.visible = true
+
 	_inspect_panel.visible = true
 
 
@@ -212,6 +385,7 @@ func _inspect_parcel(parcel: ZoneManager.Parcel) -> void:
 	_inspected_road_seg_id = -1
 	_inspected_service_id = -1
 	_inspected_parcel_id = parcel.id
+	selection_changed.emit("parcel", parcel.id)
 	if _inspect_action_btn:
 		_inspect_action_btn.visible = false
 
@@ -253,10 +427,19 @@ func _inspect_parcel(parcel: ZoneManager.Parcel) -> void:
 			var cond_pct := int(round(b_inst.condition_score))
 			var cond_state := "Thriving" if cond_pct >= 80 else ("Declining" if cond_pct < 35 else "Stable")
 			var target_lvl := int(prog.get("clean_grade" if parcel.zone_type == ZoneManager.ZoneType.INDUSTRIAL else "tier", 1))
+			var b_stats := economy_manager.get_building_economy_stats(b_inst)
+			var output_tag := ""
+			match parcel.zone_type:
+				ZoneManager.ZoneType.RESIDENTIAL:
+					output_tag = "  |  Pop: %d" % int(b_stats["pop"])
+				ZoneManager.ZoneType.COMMERCIAL:
+					output_tag = "  |  Jobs: %d" % int(b_stats["jobs"])
+				ZoneManager.ZoneType.INDUSTRIAL:
+					output_tag = "  |  Jobs: %d · Goods: %d" % [int(b_stats["jobs"]), int(b_stats["goods"])]
 			var upgrade_note := ""
 			if b_inst.tier_level < target_lvl:
 				upgrade_note = "  |  Renovating to %s %d at 100%%" % ["Grade" if parcel.zone_type == ZoneManager.ZoneType.INDUSTRIAL else "Tier", b_inst.tier_level + 1]
-			_inspect_label.text = "%s Lot%s — %s  |  Cond: %d%% (%s)%s" % [z_name, merge_tag, tier_tag, cond_pct, cond_state, upgrade_note]
+			_inspect_label.text = "%s Lot%s — %s%s  |  Cond: %d%% (%s)%s" % [z_name, merge_tag, tier_tag, output_tag, cond_pct, cond_state, upgrade_note]
 		else:
 			_inspect_label.text = "%s Lot%s — %s" % [z_name, merge_tag, tier_tag]
 	else:
@@ -281,68 +464,50 @@ func _process(_delta: float) -> void:
 
 
 func _update_confirm_position() -> void:
-	if _confirm_box == null or camera == null:
+	if _confirm_box == null:
 		return
 
-	var screen_pos := camera.unproject_position(_confirm_world_pos)
 	var vp_size := get_viewport().get_visible_rect().size
-	var box_size := _confirm_box.get_combined_minimum_size().max(_confirm_box.size)
+	var box_size := _confirm_box.get_combined_minimum_size()
 	if box_size.x < 10.0:
-		box_size = Vector2(176.0, 96.0)
+		box_size = Vector2(220.0, 48.0)
+	_confirm_box.size = box_size
 
-	# Keep a generous buffer around the placement anchor so the popover never covers the lot/road/building
-	var pad := 34.0
-	var candidates: Array[Vector2] = [
-		screen_pos + Vector2(pad, -box_size.y - pad * 0.6),          # Top-Right (default preference)
-		screen_pos + Vector2(-box_size.x - pad, -box_size.y - pad * 0.6), # Top-Left
-		screen_pos + Vector2(pad, pad * 0.85),                        # Bottom-Right
-		screen_pos + Vector2(-box_size.x - pad, pad * 0.85),          # Bottom-Left
-	]
+	# Dock cleanly at the bottom edge of the screen so it never blocks the map workspace
+	# or active road/zone handles, while staying clear of the bottom-left tool pill and right dock.
+	var road_active := road_builder != null and road_builder.is_road_build_mode()
+	var left_clear := 424.0 if road_active else 310.0
+	var right_limit := vp_size.x - 92.0 - box_size.x
+	var centered_x := (vp_size.x - box_size.x) * 0.5
 
-	# Safe screen bounds avoiding top HUD, bottom-left condensed tool pill, and bottom-right toolbar
-	var safe_min := Vector2(16.0, 82.0)
-	var safe_max := Vector2(vp_size.x - 92.0, vp_size.y - 78.0)
-
-	var best_pos := candidates[0]
-	var best_penalty := INF
-
-	for cand: Vector2 in candidates:
-		var clamped := Vector2(
-			clampf(cand.x, 12.0, maxf(12.0, vp_size.x - box_size.x - 12.0)),
-			clampf(cand.y, 76.0, maxf(76.0, vp_size.y - box_size.y - 68.0))
-		)
-		var rect := Rect2(clamped, box_size)
-
-		# Penalty 1: Did clamping push the popover back over the placement anchor?
-		var anchor_clearance := rect.grow(18.0).has_point(screen_pos)
-		var penalty := 10000.0 if anchor_clearance else 0.0
-
-		# Penalty 2: Clamping displacement (prefer candidates that fit naturally without shifting)
-		penalty += cand.distance_to(clamped) * 4.0
-
-		# Penalty 3: Overlap with top HUD, right utility dock, or bottom-left tool pill
-		if rect.position.y < safe_min.y:
-			penalty += (safe_min.y - rect.position.y) * 12.0
-		if rect.end.x > safe_max.x and rect.end.y > vp_size.y - 460.0:
-			penalty += (rect.end.x - safe_max.x) * 12.0
-		if rect.position.x < 310.0 and rect.end.y > safe_max.y:
-			penalty += (rect.end.y - safe_max.y) * 14.0
-
-		# Penalty 4: Overlap with the active inspection / service preview pill at top-left
-		if _inspect_panel != null and _inspect_panel.visible:
-			var insp_rect := _inspect_panel.get_rect().grow(6.0)
-			if rect.intersects(insp_rect):
-				penalty += 2500.0
-
-		if penalty < best_penalty:
-			best_penalty = penalty
-			best_pos = clamped
-
-	_confirm_box.position = best_pos
+	if left_clear <= right_limit:
+		var pos_x := clampf(centered_x, left_clear, right_limit)
+		var pos_y := vp_size.y - box_size.y - 16.0
+		_confirm_box.position = Vector2(pos_x, pos_y)
+	else:
+		# Narrow/portrait fallback: center just above the bottom-left active-tool pill
+		var pos_x := clampf(centered_x, 16.0, maxf(16.0, right_limit))
+		var pos_y := vp_size.y - box_size.y - 76.0
+		_confirm_box.position = Vector2(pos_x, pos_y)
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not _play_active or camera == null:
+		return
+
+	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		if _pending_upgrade_service_id != -1:
+			cancel_pending_service_upgrade()
+			get_viewport().set_input_as_handled()
+			return
+		elif _inspected_service_id != -1 or _inspected_parcel_id != -1 or _inspected_road_seg_id != -1:
+			hide_inspect()
+			get_viewport().set_input_as_handled()
+			return
+
+	if _pending_upgrade_service_id != -1 and event is InputEventKey and event.pressed and event.keycode == KEY_ENTER:
+		confirm_pending_service_upgrade()
+		get_viewport().set_input_as_handled()
 		return
 
 	if camera_rig != null and camera_rig.was_drag_gesture():
@@ -365,10 +530,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		hide_inspect()
 		return
 
-	var hit: Variant = Plane(Vector3.UP, 0.0).intersects_ray(
-		camera.project_ray_origin(tap_pos),
-		camera.project_ray_normal(tap_pos)
-	)
+	var ray_o := camera.project_ray_origin(tap_pos)
+	var ray_d := camera.project_ray_normal(tap_pos)
+	var hit: Variant = Plane(Vector3.UP, 0.0).intersects_ray(ray_o, ray_d)
 	if hit == null:
 		hide_inspect()
 		return
@@ -407,6 +571,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_inspected_service_id = -1
 				_inspected_parcel_id = -1
 				_inspected_road_seg_id = seg_id
+				selection_changed.emit("road", seg_id)
 				_inspect_label.text = "%s — Traffic: %d / %d  (%d%% · %s)" % [tier_label, vol, cap, pct, status]
 
 				if _inspect_action_btn:
@@ -455,6 +620,8 @@ func _build_inspect_pill() -> void:
 			var target_id := _inspected_road_seg_id
 			hide_inspect()
 			road_upgrade_requested.emit(target_id)
+		elif _inspected_service_id != -1:
+			_begin_service_upgrade_confirm(_inspected_service_id)
 	)
 	inspect_hbox.add_child(_inspect_action_btn)
 
@@ -462,52 +629,13 @@ func _build_inspect_pill() -> void:
 func _build_confirm_popover() -> void:
 	_confirm_box = PanelContainer.new()
 	_confirm_box.visible = false
-	_confirm_box.custom_minimum_size = Vector2(168, 0)
-	_confirm_box.clip_children = CanvasItem.CLIP_CHILDREN_AND_DRAW
-	_confirm_box.add_theme_stylebox_override("panel", UITheme.make_card_style(10, 0, 0))
+	_confirm_box.add_theme_stylebox_override("panel", UITheme.make_card_style(10, 10, 7))
 	add_child(_confirm_box)
 
-	var confirm_vbox := VBoxContainer.new()
-	confirm_vbox.add_theme_constant_override("separation", 0)
-	_confirm_box.add_child(confirm_vbox)
-
-	var confirm_header := PanelContainer.new()
-	confirm_header.add_theme_stylebox_override("panel", UITheme.make_dark_header_style(10, 12, 6))
-	confirm_vbox.add_child(confirm_header)
-
-	var confirm_title := Label.new()
-	confirm_title.text = "Confirm"
-	confirm_title.add_theme_font_size_override("font_size", 12)
-	confirm_title.add_theme_color_override("font_color", UITheme.PALETTE["text_on_dark"])
-	confirm_header.add_child(confirm_title)
-
-	var confirm_body := MarginContainer.new()
-	confirm_body.add_theme_constant_override("margin_left", 10)
-	confirm_body.add_theme_constant_override("margin_right", 10)
-	confirm_body.add_theme_constant_override("margin_top", 8)
-	confirm_body.add_theme_constant_override("margin_bottom", 8)
-	confirm_vbox.add_child(confirm_body)
-
-	var body_vbox := VBoxContainer.new()
-	body_vbox.add_theme_constant_override("separation", 8)
-	confirm_body.add_child(body_vbox)
-
-	_confirm_cost_row = HBoxContainer.new()
-	_confirm_cost_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	body_vbox.add_child(_confirm_cost_row)
-
-	_confirm_cost_row.add_child(UITheme.make_kicker_label("COST"))
-
-	var cost_spacer := Control.new()
-	cost_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_confirm_cost_row.add_child(cost_spacer)
-
-	_confirm_cost_label = UITheme.make_value_label("-$0", false, 14)
-	_confirm_cost_row.add_child(_confirm_cost_label)
-
 	var action_row := HBoxContainer.new()
+	action_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	action_row.add_theme_constant_override("separation", 6)
-	body_vbox.add_child(action_row)
+	_confirm_box.add_child(action_row)
 
 	var cancel_btn := Button.new()
 	cancel_btn.text = "✕"
@@ -526,11 +654,20 @@ func _build_confirm_popover() -> void:
 	_confirm_undo_btn.pressed.connect(func() -> void: build_undo.emit())
 	action_row.add_child(_confirm_undo_btn)
 
-	var ok_btn := Button.new()
-	ok_btn.text = "✓ Build"
-	ok_btn.tooltip_text = "Confirm"
-	ok_btn.custom_minimum_size = Vector2(96, 34)
-	ok_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	UITheme.apply_primary_dark_button_style(ok_btn, 6)
-	ok_btn.pressed.connect(func() -> void: build_confirmed.emit())
-	action_row.add_child(ok_btn)
+	_confirm_cost_row = HBoxContainer.new()
+	_confirm_cost_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_confirm_cost_row.add_theme_constant_override("separation", 6)
+	action_row.add_child(_confirm_cost_row)
+
+	_confirm_cost_row.add_child(UITheme.make_v_divider())
+
+	_confirm_cost_label = UITheme.make_value_label("-$0", false, 13)
+	_confirm_cost_row.add_child(_confirm_cost_label)
+
+	_confirm_ok_btn = Button.new()
+	_confirm_ok_btn.text = "✓ Build"
+	_confirm_ok_btn.tooltip_text = "Confirm"
+	_confirm_ok_btn.custom_minimum_size = Vector2(92, 34)
+	UITheme.apply_primary_dark_button_style(_confirm_ok_btn, 6)
+	_confirm_ok_btn.pressed.connect(func() -> void: build_confirmed.emit())
+	action_row.add_child(_confirm_ok_btn)

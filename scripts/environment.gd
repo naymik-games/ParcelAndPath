@@ -1,13 +1,13 @@
 extends Node3D
 class_name SceneLighting
 
-@export var sun_pitch_deg: float = -56.0
-@export var sun_yaw_deg: float = 38.0
-@export var sun_color := Color(1.0, 0.96, 0.88)
-@export var sun_energy: float = 1.35
+@export var sun_pitch_deg: float = -52.0
+@export var sun_yaw_deg: float = 36.0
+@export var sun_color := Color(1.0, 0.97, 0.91)
+@export var sun_energy: float = 1.22
 
-@export_range(0.0, 1.0) var shadow_opacity: float = 0.56
-@export_range(0.0, 5.0) var shadow_blur: float = 2.2
+@export_range(0.0, 1.0) var shadow_opacity: float = 0.50
+@export_range(0.0, 5.0) var shadow_blur: float = 2.4
 @export var shadow_max_distance: float = 260.0
 
 var _sun: DirectionalLight3D
@@ -54,10 +54,10 @@ func _setup_environment() -> void:
 		add_child(_world_env)
 
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.42, 0.68, 0.92)
-	sky_mat.sky_horizon_color = Color(0.80, 0.88, 0.93)
-	sky_mat.ground_bottom_color = Color(0.44, 0.50, 0.36)
-	sky_mat.ground_horizon_color = Color(0.74, 0.80, 0.74)
+	sky_mat.sky_top_color = Color(0.52, 0.77, 0.96)
+	sky_mat.sky_horizon_color = Color(0.84, 0.92, 0.97)
+	sky_mat.ground_bottom_color = Color(0.52, 0.62, 0.42)
+	sky_mat.ground_horizon_color = Color(0.80, 0.87, 0.82)
 	sky_mat.sun_angle_max = 25.0
 
 	var sky := Sky.new()
@@ -69,23 +69,25 @@ func _setup_environment() -> void:
 
 	# Bright sky bounce light so shaded walls and grass stay warm and legible
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_sky_contribution = 0.85
-	env.ambient_light_energy = 0.75
+	env.ambient_light_sky_contribution = 0.88
+	env.ambient_light_energy = 0.68
 
 	# AgX tone mapping keeps greens, terracotta roofs, and yellows natural without washing out
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
-	env.tonemap_exposure = 1.05
+	env.tonemap_exposure = 1.02
 
-	# Subtle contact shadows where buildings, curbs, and trees meet the ground
-	env.ssao_enabled = true
-	env.ssao_radius = 1.35
-	env.ssao_intensity = 1.1
-	env.ssao_power = 1.5
+	# SSAO is only supported on Forward+ / Compatibility; skip on Mobile to avoid runtime warnings
+	var render_method := str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "mobile"))
+	if render_method != "mobile":
+		env.ssao_enabled = true
+		env.ssao_radius = 1.15
+		env.ssao_intensity = 1.35
+		env.ssao_power = 1.6
 
 	# Gentle warmth and saturation boost
 	env.adjustment_enabled = true
-	env.adjustment_brightness = 1.03
-	env.adjustment_contrast = 1.03
-	env.adjustment_saturation = 1.12
+	env.adjustment_brightness = 1.01
+	env.adjustment_contrast = 1.04
+	env.adjustment_saturation = 1.10
 
 	_world_env.environment = env

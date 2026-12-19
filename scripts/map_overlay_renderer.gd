@@ -303,7 +303,7 @@ func _build_power_overlay() -> void:
 		elif state == 2:
 			col = POWER_OVERLOADED
 		col.a = 0.85
-		_append_road_ribbon(seg_info["a"], seg_info["b"], maxf(float(seg_info["width"]), 3.4), 0.11, col, road_verts, road_cols)
+		_append_road_ribbon(seg_info["a"], seg_info["b"], maxf(float(seg_info["width"]), 3.4), 0.13, col, road_verts, road_cols)
 
 	# Parcels (energized via connected Road or contiguous Zone/Park/Farm/Structure)
 	for parcel: Variant in _get_all_parcels():
@@ -375,7 +375,7 @@ func _build_water_overlay() -> void:
 		elif state == 2:
 			col = WATER_OVERLOADED
 		col.a = 0.85
-		_append_road_ribbon(seg_info["a"], seg_info["b"], maxf(float(seg_info["width"]), 3.4), 0.11, col, road_verts, road_cols)
+		_append_road_ribbon(seg_info["a"], seg_info["b"], maxf(float(seg_info["width"]), 3.4), 0.13, col, road_verts, road_cols)
 
 	# Parcels (matches EconomyManager: same road island + polygon-edge distance <= effective radius)
 	for parcel: Variant in _get_all_parcels():
@@ -431,6 +431,7 @@ func _build_water_overlay() -> void:
 func _collect_utility_providers(target_domain: BuildingSpec.ServiceDomain) -> Dictionary:
 	var island_cap: Dictionary = {}
 	var island_used: Dictionary = {}
+	var island_has_distributor: Dictionary = {}
 	var providers: Array[Dictionary] = []
 
 	for srv: Variant in _get_all_services():
@@ -446,10 +447,49 @@ func _collect_utility_providers(target_domain: BuildingSpec.ServiceDomain) -> Di
 		var used := 0
 		if economy_manager:
 			used = int(economy_manager.service_used_capacity.get(srv.id, 0))
+
+		if target_domain == BuildingSpec.ServiceDomain.WATER and srv.spec_id == &"water_treatment_plant":
+			var pool_stats := economy_manager.get_water_pool_stats(island_id) if economy_manager != null else {}
+			var pool_cap := int(pool_stats.get("capacity", cap))
+			var pool_used := int(pool_stats.get("used", used))
+			var tower_count := int(pool_stats.get("tower_count", 0))
+			var plant_overloaded := pool_cap > 0 and pool_used >= pool_cap
+			if island_id != -1:
+				island_cap[island_id] = int(island_cap.get(island_id, 0)) + cap
+				island_used[island_id] = int(island_used.get(island_id, 0)) + used
+			var sub_text := "Needs Water Towers" if tower_count <= 0 else "Pool: %d / %d" % [pool_used, pool_cap]
+			_badges_cache.append({
+				"world_pos": Vector3(pos2.x, 3.6, pos2.y),
+				"title": srv.get_display_name(),
+				"subtitle": sub_text,
+				"accent": srv.spec.accent_color,
+				"overloaded": plant_overloaded,
+			})
+			continue
+
 		var remaining := maxi(0, cap - used)
 		var overloaded := used >= cap and cap > 0
+		var badge_sub := "Load: %d / %d" % [used, cap]
 
-		if island_id != -1:
+		if target_domain == BuildingSpec.ServiceDomain.WATER and economy_manager != null and srv is ServiceBuildingManager.ServiceInstance:
+			var s_inst := srv as ServiceBuildingManager.ServiceInstance
+			remaining = economy_manager.get_water_tower_available_capacity(s_inst, island_id)
+			var local_used := economy_manager.get_water_tower_local_used(s_inst)
+			var plant_draw := int(economy_manager.water_tower_plant_draw.get(s_inst.id, 0))
+			var pool_stats := economy_manager.get_water_pool_stats(island_id)
+			overloaded = remaining <= 0 and cap > 0
+			if plant_draw > 0:
+				badge_sub = "Load: %d (+%d Plant)" % [used, plant_draw]
+			elif bool(pool_stats.get("has_plant", false)):
+				badge_sub = "Load: %d / %d +Pool" % [local_used, cap]
+			else:
+				badge_sub = "Load: %d / %d" % [used, cap]
+			if island_id != -1:
+				island_has_distributor[island_id] = true
+				island_cap[island_id] = int(island_cap.get(island_id, 0)) + cap
+				island_used[island_id] = int(island_used.get(island_id, 0)) + local_used
+		elif island_id != -1:
+			island_has_distributor[island_id] = true
 			island_cap[island_id] = int(island_cap.get(island_id, 0)) + cap
 			island_used[island_id] = int(island_used.get(island_id, 0)) + used
 
@@ -463,14 +503,17 @@ func _collect_utility_providers(target_domain: BuildingSpec.ServiceDomain) -> Di
 
 		_badges_cache.append({
 			"world_pos": Vector3(pos2.x, 3.2, pos2.y),
-			"title": srv.spec.display_name,
-			"subtitle": "Load: %d / %d" % [used, cap],
+			"title": srv.get_display_name(),
+			"subtitle": badge_sub,
 			"accent": srv.spec.accent_color,
 			"overloaded": overloaded,
 		})
 
 	var island_status: Dictionary = {}
 	for island_id: int in island_cap.keys():
+		if not bool(island_has_distributor.get(island_id, false)):
+			island_status[island_id] = 0
+			continue
 		var cap := int(island_cap[island_id])
 		var used := int(island_used[island_id])
 		island_status[island_id] = 2 if (cap > 0 and used >= cap) else 1
@@ -533,12 +576,16 @@ func _build_services_overlay() -> void:
 			_append_circle_disc(pos2, radius, 0.07, Color(accent.r, accent.g, accent.b, 0.11), 40, fill_verts, fill_cols)
 			_append_circle_ring(pos2, radius, 0.11, Color(accent.r, accent.g, accent.b, 0.82), 40, line_verts, line_cols)
 
+		var badge_title: String = srv.get_display_name() if srv is ServiceBuildingManager.ServiceInstance else String(srv.spec.display_name)
+		if srv is ServiceBuildingManager.ServiceInstance and (srv as ServiceBuildingManager.ServiceInstance).upgrade_level > 1:
+			badge_title = "%s (Lv.%d)" % [badge_title, (srv as ServiceBuildingManager.ServiceInstance).upgrade_level]
+
 		_badges_cache.append({
 			"world_pos": Vector3(pos2.x, 3.2, pos2.y),
-			"title": srv.spec.display_name,
+			"title": badge_title,
 			"subtitle": "Load: %d / %d" % [used, cap],
 			"accent": accent,
-			"overloaded": used > cap,
+			"overloaded": cap > 0 and used >= cap,
 		})
 
 	# Shade parcels by how many distinct civic/transit/sanitation domains cover them on the same road island
@@ -610,7 +657,7 @@ func _build_traffic_overlay() -> void:
 		var vol := tm.get_segment_volume(seg_id) if tm else 0.0
 		var congestion := tm.get_segment_congestion(seg_id) if tm else 0.0
 		var col := _evaluate_traffic_segment_color(vol, congestion)
-		_append_road_ribbon(seg_info["a"], seg_info["b"], maxf(float(seg_info["width"]), 3.6), 0.11, col, road_verts, road_cols)
+		_append_road_ribbon(seg_info["a"], seg_info["b"], maxf(float(seg_info["width"]), 3.6), 0.13, col, road_verts, road_cols)
 
 	_commit_surface(_road_mesh, Mesh.PRIMITIVE_TRIANGLES, road_verts, road_cols)
 
@@ -631,6 +678,9 @@ func _evaluate_traffic_segment_color(volume: float, congestion: float) -> Color:
 
 func _build_pollution_heatmap() -> void:
 	# Mirrors EconomyManager._sample_pollution_at()
+	var poll_scale := economy_manager.get_pollution_scale_factor() if economy_manager != null else 1.0
+	var poll_rad_scale := economy_manager.get_pollution_radius_scale_factor() if economy_manager != null else 1.0
+
 	var service_sources: Array[Dictionary] = []
 	for srv: Variant in _get_all_services():
 		if srv == null or srv.spec == null:
@@ -638,10 +688,11 @@ func _build_pollution_heatmap() -> void:
 		var pol := float(srv.spec.pollution)
 		var pol_rad := float(srv.spec.pollution_radius)
 		if not is_zero_approx(pol) and pol_rad > 0.0:
+			var is_sink := pol < 0.0
 			service_sources.append({
 				"pos": _extract_vec2(srv),
-				"radius": pol_rad,
-				"pollution": pol,
+				"radius": pol_rad if is_sink else (pol_rad * poll_rad_scale),
+				"pollution": pol if is_sink else (pol * poll_scale),
 			})
 
 	var industrial_sources: Array[Dictionary] = []
@@ -660,7 +711,7 @@ func _build_pollution_heatmap() -> void:
 				var merged := int(b.merge_count) >= 2
 				var tier_lvl := int(b.get("tier_level")) if b.get("tier_level") != null else 1
 				var grade_poll_mult := 0.55 if tier_lvl >= 3 else (0.75 if tier_lvl == 2 else 1.0)
-				var rad := (45.0 if merged else 32.0) * edu_poll_mult * grade_poll_mult
+				var rad := (45.0 if merged else 32.0) * edu_poll_mult * grade_poll_mult * poll_rad_scale
 				if heavy_sub_active:
 					rad *= 1.25
 				if clean_air_active:
@@ -668,7 +719,7 @@ func _build_pollution_heatmap() -> void:
 				industrial_sources.append({
 					"pos": b.center,
 					"radius": rad,
-					"strength": 34.0 if merged else 18.0,
+					"strength": (34.0 if merged else 18.0) * poll_scale,
 				})
 			elif z_type == ZoneManager.ZoneType.PARK:
 				var area := float(b.area_sq_m)
@@ -691,8 +742,8 @@ func _build_pollution_heatmap() -> void:
 				var ord_poll_mult := (1.25 if heavy_sub_active else 1.0) * (EconomyManager.CLEAN_AIR_POLLUTION_MULT if clean_air_active else 1.0)
 				industrial_sources.append({
 					"pos": center,
-					"radius": 32.0 * edu_poll_mult * ord_poll_mult,
-					"strength": 18.0,
+					"radius": 32.0 * edu_poll_mult * ord_poll_mult * poll_rad_scale,
+					"strength": 18.0 * poll_scale,
 				})
 			elif z_type == ZoneManager.ZoneType.PARK:
 				var equiv_rad := sqrt(maxf(36.0, area) / PI)
@@ -771,7 +822,7 @@ func _build_pollution_heatmap() -> void:
 				col.a = lerpf(0.18, 0.74, poll_norm)
 				img.set_pixel(px, py, col)
 
-	_apply_heatmap_image(img, bounds, 0.06)
+	_apply_heatmap_image(img, bounds, 0.135)
 
 
 func _build_land_value_heatmap() -> void:
@@ -780,17 +831,22 @@ func _build_land_value_heatmap() -> void:
 	for srv: Variant in _get_all_services():
 		if srv == null or srv.spec == null:
 			continue
-		var lv := float(srv.spec.land_value_delta)
+		var lv := float(srv.land_value_delta) if srv is ServiceBuildingManager.ServiceInstance else float(srv.spec.land_value_delta)
 		if is_zero_approx(lv):
 			continue
 		var pos2 := _extract_vec2(srv)
 		var isl := _get_service_island_id(srv, pos2)
 		if isl == -1:
 			continue
+		var eff_r := _get_effective_radius(srv)
+		var lv_r := eff_r if eff_r > 0.5 else 36.0
+		if lv < 0.0:
+			var poll_r := float(srv.spec.pollution_radius)
+			lv_r = minf(poll_r, 48.0) if poll_r > 0.5 else minf(lv_r, 42.0)
 		service_mods.append({
 			"pos": pos2,
 			"island_id": isl,
-			"radius": maxf(1.0, _get_effective_radius(srv)),
+			"radius": lv_r,
 			"delta": lv / 100.0,
 		})
 
@@ -905,7 +961,7 @@ func _build_land_value_heatmap() -> void:
 			col.a = 0.54
 			img.set_pixel(px, py, col)
 
-	_apply_heatmap_image(img, bounds, 0.06)
+	_apply_heatmap_image(img, bounds, 0.135)
 
 
 func _find_nearest_cached_island(pt: Vector2, cached_segs: Array[Dictionary], max_dist: float) -> int:
@@ -920,13 +976,17 @@ func _find_nearest_cached_island(pt: Vector2, cached_segs: Array[Dictionary], ma
 	return best_island
 
 
+func _terrain_y(_p: Vector2) -> float:
+	return 0.0
+
+
 func _apply_heatmap_image(img: Image, bounds: Rect2, y_height: float) -> void:
 	var tex := ImageTexture.create_from_image(img)
 	_heatmap_mat.albedo_texture = tex
+	var center := bounds.get_center()
 	var plane := PlaneMesh.new()
 	plane.size = bounds.size
 	_heatmap_mesh.mesh = plane
-	var center := bounds.get_center()
 	_heatmap_mesh.position = Vector3(center.x, y_height, center.y)
 	_heatmap_mesh.visible = true
 
@@ -1002,10 +1062,13 @@ func _append_road_ribbon(
 	verts: PackedVector3Array,
 	cols: PackedColorArray
 ) -> void:
-	var dir := (b - a).normalized()
-	if dir.length_squared() < 0.0001:
+	var diff := b - a
+	var slen := diff.length()
+	if slen < 0.01:
 		return
+	var dir := diff / slen
 	var perp := Vector2(-dir.y, dir.x) * (width * 0.5)
+
 	var p0 := a - perp
 	var p1 := a + perp
 	var p2 := b + perp
@@ -1034,11 +1097,11 @@ func _append_circle_disc(
 	for i in range(segments):
 		var a0 := TAU * float(i) / float(segments)
 		var a1 := TAU * float(i + 1) / float(segments)
-		var p0 := Vector3(center.x + cos(a0) * radius, y, center.y + sin(a0) * radius)
-		var p1 := Vector3(center.x + cos(a1) * radius, y, center.y + sin(a1) * radius)
+		var q0 := Vector2(center.x + cos(a0) * radius, center.y + sin(a0) * radius)
+		var q1 := Vector2(center.x + cos(a1) * radius, center.y + sin(a1) * radius)
 		verts.append(c3)
-		verts.append(p0)
-		verts.append(p1)
+		verts.append(Vector3(q0.x, y, q0.y))
+		verts.append(Vector3(q1.x, y, q1.y))
 		cols.append(col)
 		cols.append(col)
 		cols.append(col)
@@ -1056,8 +1119,10 @@ func _append_circle_ring(
 	for i in range(segments):
 		var a0 := TAU * float(i) / float(segments)
 		var a1 := TAU * float(i + 1) / float(segments)
-		verts.append(Vector3(center.x + cos(a0) * radius, y, center.y + sin(a0) * radius))
-		verts.append(Vector3(center.x + cos(a1) * radius, y, center.y + sin(a1) * radius))
+		var q0 := Vector2(center.x + cos(a0) * radius, center.y + sin(a0) * radius)
+		var q1 := Vector2(center.x + cos(a1) * radius, center.y + sin(a1) * radius)
+		verts.append(Vector3(q0.x, y, q0.y))
+		verts.append(Vector3(q1.x, y, q1.y))
 		cols.append(col)
 		cols.append(col)
 
@@ -1077,7 +1142,11 @@ func _get_parcel_center(parcel: Variant, poly: PackedVector2Array) -> Vector2:
 
 
 func _get_world_bounds() -> Rect2:
-	var half := 120.0
+	if map_generator != null:
+		var half_size := map_generator.map_size * 0.5
+		return Rect2(-half_size, map_generator.map_size)
+
+	var half := 240.0
 	var min_pt := Vector2(-half, -half)
 	var max_pt := Vector2(half, half)
 

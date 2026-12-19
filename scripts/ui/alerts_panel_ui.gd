@@ -1,6 +1,8 @@
 class_name AlertsPanelUI
 extends Control
 
+signal locate_requested(target: Dictionary)
+
 enum Severity { CRITICAL = 0, WARNING = 1, INFO = 2 }
 
 var economy_manager: EconomyManager
@@ -19,6 +21,7 @@ var _empty_lbl: Label
 
 var _current_alerts: Array[Dictionary] = []
 var _critical_count: int = 0
+var _locate_cycle_index: Dictionary = {} # String (target_key) -> int
 
 
 func _ready() -> void:
@@ -212,17 +215,17 @@ func _collect_city_alerts() -> Array[Dictionary]:
 	# 2. Unpowered / Unwatered / Disconnected Zoned Parcels
 	if zone_manager:
 		var no_power_pt := Vector2.INF
-		var no_power_count := 0
+		var no_power_ids: Array[int] = []
 		var power_cap_pt := Vector2.INF
-		var power_cap_count := 0
+		var power_cap_ids: Array[int] = []
 		var no_water_pt := Vector2.INF
-		var no_water_count := 0
+		var no_water_ids: Array[int] = []
 		var water_cap_pt := Vector2.INF
-		var water_cap_count := 0
+		var water_cap_ids: Array[int] = []
 		var disconnected_pt := Vector2.INF
-		var disconnected_count := 0
+		var disconnected_ids: Array[int] = []
 		var polluted_pt := Vector2.INF
-		var polluted_count := 0
+		var polluted_ids: Array[int] = []
 
 		for p: ZoneManager.Parcel in zone_manager.parcels.values():
 			if p.building_id != -1:
@@ -234,122 +237,148 @@ func _collect_city_alerts() -> Array[Dictionary]:
 				continue
 			var reason := String(suit.get("reason", ""))
 			if reason == "Disconnected from road":
-				disconnected_count += 1
+				disconnected_ids.append(p.id)
 				if disconnected_pt == Vector2.INF:
 					disconnected_pt = p.center
 			elif reason == "Too polluted for housing":
-				polluted_count += 1
+				polluted_ids.append(p.id)
 				if polluted_pt == Vector2.INF:
 					polluted_pt = p.center
 			else:
 				if not bool(suit.get("has_power", true)):
 					if bool(suit.get("power_overloaded", false)):
-						power_cap_count += 1
+						power_cap_ids.append(p.id)
 						if power_cap_pt == Vector2.INF:
 							power_cap_pt = p.center
 					else:
-						no_power_count += 1
+						no_power_ids.append(p.id)
 						if no_power_pt == Vector2.INF:
 							no_power_pt = p.center
 				if not bool(suit.get("has_water", true)):
 					if bool(suit.get("water_overloaded", false)):
-						water_cap_count += 1
+						water_cap_ids.append(p.id)
 						if water_cap_pt == Vector2.INF:
 							water_cap_pt = p.center
 					else:
-						no_water_count += 1
+						no_water_ids.append(p.id)
 						if no_water_pt == Vector2.INF:
 							no_water_pt = p.center
 
-		if disconnected_count > 0:
+		if not disconnected_ids.is_empty():
 			alerts.append({
 				"severity": Severity.CRITICAL,
-				"title": "%d Unconnected Zone Lot%s" % [disconnected_count, "s" if disconnected_count > 1 else ""],
+				"title": "%d Unconnected Zone Lot%s" % [disconnected_ids.size(), "s" if disconnected_ids.size() > 1 else ""],
 				"body": "Zoned parcels need a connected road frontage before buildings can develop.",
 				"icon": "road",
 				"focus_pos": disconnected_pt,
+				"target_kind": "parcel",
+				"target_ids": disconnected_ids,
+				"target_key": "disconnected",
 			})
-		if no_power_count > 0:
+		if not no_power_ids.is_empty():
 			alerts.append({
 				"severity": Severity.CRITICAL,
-				"title": "%d Lot%s Missing Power Connection" % [no_power_count, "s" if no_power_count > 1 else ""],
-				"body": "Connect roads or contiguous zones (including Parks/Farms) to a Power Plant.",
+				"title": "%d Lot%s Missing Power Connection" % [no_power_ids.size(), "s" if no_power_ids.size() > 1 else ""],
+				"body": "Connect roads or contiguous zones (including Parks/Farms) to a Wind Turbine or Power Plant.",
 				"icon": "power",
 				"focus_pos": no_power_pt,
+				"target_kind": "parcel",
+				"target_ids": no_power_ids,
+				"target_key": "no_power",
 			})
-		if power_cap_count > 0:
+		if not power_cap_ids.is_empty():
 			alerts.append({
 				"severity": Severity.CRITICAL,
-				"title": "Power Grid at Capacity (%d Lot%s Waiting)" % [power_cap_count, "s" if power_cap_count > 1 else ""],
-				"body": "Build another Power Plant on the connected grid or raise Utilities funding.",
+				"title": "Power Grid at Capacity (%d Lot%s Waiting)" % [power_cap_ids.size(), "s" if power_cap_ids.size() > 1 else ""],
+				"body": "Build another Wind Turbine or Power Plant on the connected grid or raise Utilities funding.",
 				"icon": "power",
 				"focus_pos": power_cap_pt,
+				"target_kind": "parcel",
+				"target_ids": power_cap_ids,
+				"target_key": "power_cap",
 			})
-		if no_water_count > 0:
+		if not no_water_ids.is_empty():
 			alerts.append({
 				"severity": Severity.CRITICAL,
-				"title": "%d Lot%s Outside Water Range" % [no_water_count, "s" if no_water_count > 1 else ""],
+				"title": "%d Lot%s Outside Water Range" % [no_water_ids.size(), "s" if no_water_ids.size() > 1 else ""],
 				"body": "Place a Water Tower connected to the same road network within coverage radius.",
 				"icon": "water",
 				"focus_pos": no_water_pt,
+				"target_kind": "parcel",
+				"target_ids": no_water_ids,
+				"target_key": "no_water",
 			})
-		if water_cap_count > 0:
+		if not water_cap_ids.is_empty():
 			alerts.append({
 				"severity": Severity.CRITICAL,
-				"title": "Water Supply at Capacity (%d Lot%s Waiting)" % [water_cap_count, "s" if water_cap_count > 1 else ""],
-				"body": "Local Water Tower capacity is full. Add another Water Tower or boost Utilities funding.",
+				"title": "Water Supply at Capacity (%d Lot%s Waiting)" % [water_cap_ids.size(), "s" if water_cap_ids.size() > 1 else ""],
+				"body": "Water capacity is full. Build a Water Treatment Plant to boost all Water Towers, add another tower, or raise Utilities funding.",
 				"icon": "water",
 				"focus_pos": water_cap_pt,
+				"target_kind": "parcel",
+				"target_ids": water_cap_ids,
+				"target_key": "water_cap",
 			})
-		if polluted_count > 0:
+		if not polluted_ids.is_empty():
 			alerts.append({
 				"severity": Severity.WARNING,
-				"title": "High Pollution Blocking Housing (%d Lot%s)" % [polluted_count, "s" if polluted_count > 1 else ""],
+				"title": "High Pollution Blocking Housing (%d Lot%s)" % [polluted_ids.size(), "s" if polluted_ids.size() > 1 else ""],
 				"body": "Buffer residential zones with Parks or build a Recycling Plant.",
 				"icon": "recycling",
 				"focus_pos": polluted_pt,
+				"target_kind": "parcel",
+				"target_ids": polluted_ids,
+				"target_key": "polluted",
 			})
 
 	# 2b. Abandoned & Declining Properties
 	if building_manager:
-		var abandoned_count := 0
+		var abandoned_ids: Array[int] = []
 		var abandoned_pt := Vector2.INF
-		var declining_count := 0
+		var declining_ids: Array[int] = []
 		var declining_pt := Vector2.INF
 
 		for b: BuildingManager.BuildingInstance in building_manager.buildings.values():
 			if b.zone_type == ZoneManager.ZoneType.PARK or b.zone_type == ZoneManager.ZoneType.FARM:
 				continue
 			if b.is_abandoned:
-				abandoned_count += 1
+				abandoned_ids.append(b.id)
 				if abandoned_pt == Vector2.INF:
 					abandoned_pt = b.center
 			elif b.condition_score < 30.0:
-				declining_count += 1
+				declining_ids.append(b.id)
 				if declining_pt == Vector2.INF:
 					declining_pt = b.center
 
-		if abandoned_count > 0:
+		if not abandoned_ids.is_empty():
 			alerts.append({
 				"severity": Severity.WARNING,
-				"title": "%d Abandoned Propert%s" % [abandoned_count, "ies" if abandoned_count > 1 else "y"],
+				"title": "%d Abandoned Propert%s" % [abandoned_ids.size(), "ies" if abandoned_ids.size() > 1 else "y"],
 				"body": "Yielding $0 tax and lowering nearby land value. Restore utilities, reduce pollution, or bulldoze blight.",
 				"icon": "bulldoze",
 				"focus_pos": abandoned_pt,
+				"target_kind": "building",
+				"target_ids": abandoned_ids,
+				"target_key": "abandoned",
 			})
-		elif declining_count > 0:
+		elif not declining_ids.is_empty():
 			alerts.append({
 				"severity": Severity.INFO,
-				"title": "%d Propert%s Declining" % [declining_count, "ies" if declining_count > 1 else "y"],
+				"title": "%d Propert%s Declining" % [declining_ids.size(), "ies" if declining_ids.size() > 1 else "y"],
 				"body": "Low desirability or utility loss is eroding building condition and risks a tier downgrade.",
 				"icon": "city",
 				"focus_pos": declining_pt,
+				"target_kind": "building",
+				"target_ids": declining_ids,
+				"target_key": "declining",
 			})
 
-	# 3. Overloaded Services & Unpaired Bus Stops
+	# 3. Overloaded Services, Idle Water Plants & Unpaired Bus Stops
 	if service_manager:
 		var unpaired_stop_pt := Vector2.INF
-		var unpaired_stops := 0
+		var unpaired_stop_ids: Array[int] = []
+		var idle_water_plant_pt := Vector2.INF
+		var idle_water_plant_ids: Array[int] = []
 
 		for s: ServiceBuildingManager.ServiceInstance in service_manager.services.values():
 			if s.spec == null:
@@ -357,60 +386,122 @@ func _collect_city_alerts() -> Array[Dictionary]:
 			if s.spec_id == &"bus_stop" and road_network and traffic_manager:
 				var isl := road_network.get_segment_island(s.road_segment_id)
 				if isl != -1 and not traffic_manager.has_active_bus_depot_on_island(isl):
-					unpaired_stops += 1
+					unpaired_stop_ids.append(s.id)
 					if unpaired_stop_pt == Vector2.INF:
 						unpaired_stop_pt = s.center
 					continue
 
+			if s.spec_id == &"water_treatment_plant":
+				var w_isl := economy_manager.get_service_island(s)
+				var pool := economy_manager.get_water_pool_stats(w_isl)
+				if int(pool["tower_count"]) <= 0:
+					idle_water_plant_ids.append(s.id)
+					if idle_water_plant_pt == Vector2.INF:
+						idle_water_plant_pt = s.center
+					continue
+
 			var eff_cap := economy_manager.get_effective_service_capacity(s)
 			var used: int = economy_manager.service_used_capacity.get(s.id, 0)
+
+			if s.spec_id == &"water_tower":
+				var avail := economy_manager.get_water_tower_available_capacity(s)
+				if eff_cap > 0 and avail <= 8 and used > 0:
+					var w_isl := economy_manager.get_service_island(s)
+					var pool := economy_manager.get_water_pool_stats(w_isl)
+					var body_msg := "Local capacity (%d/%d) is full. Build a Water Treatment Plant to boost all towers or add another Water Tower." % [used, eff_cap]
+					if bool(pool["has_plant"]):
+						body_msg = "Tower & Treatment Plant supply pool are full. Build another Water Treatment Plant or boost Utilities funding."
+					alerts.append({
+						"severity": Severity.CRITICAL,
+						"title": "%s at Max Capacity" % s.get_display_name(),
+						"body": body_msg,
+						"icon": UITheme.resolve_service_icon_key(s.spec),
+						"focus_pos": s.center,
+						"target_kind": "service",
+						"target_ids": [s.id],
+						"target_key": "service_%d" % s.id,
+					})
+				continue
+
 			if eff_cap > 0 and float(used) / float(eff_cap) >= 0.95:
+				var body_msg := "Load is %d/%d. Add another facility or increase department funding." % [used, eff_cap]
+				if s.spec.is_upgradable() and s.upgrade_level < s.spec.get_max_level():
+					var next_name := String(s.spec.get_level_stats(s.upgrade_level + 1).get("display_name", "next level"))
+					body_msg = "Load is %d/%d. Tap to upgrade to %s, build another facility, or boost funding." % [used, eff_cap, next_name]
 				alerts.append({
 					"severity": Severity.CRITICAL,
-					"title": "%s at Max Capacity" % s.spec.display_name,
-					"body": "Load is %d/%d. Add another facility or increase department funding." % [used, eff_cap],
+					"title": "%s at Max Capacity" % s.get_display_name(),
+					"body": body_msg,
 					"icon": UITheme.resolve_service_icon_key(s.spec),
 					"focus_pos": s.center,
+					"target_kind": "service",
+					"target_ids": [s.id],
+					"target_key": "service_%d" % s.id,
 				})
 
-		if unpaired_stops > 0:
+		if not idle_water_plant_ids.is_empty():
 			alerts.append({
 				"severity": Severity.WARNING,
-				"title": "%d Inactive Bus Stop%s" % [unpaired_stops, "s" if unpaired_stops > 1 else ""],
+				"title": "%d Idle Water Treatment Plant%s" % [idle_water_plant_ids.size(), "s" if idle_water_plant_ids.size() > 1 else ""],
+				"body": "Water Treatment Plants boost Water Towers on the same road network. Place Water Towers to distribute water.",
+				"icon": "water_treatment_plant",
+				"focus_pos": idle_water_plant_pt,
+				"target_kind": "service",
+				"target_ids": idle_water_plant_ids,
+				"target_key": "idle_water_plants",
+			})
+
+		if not unpaired_stop_ids.is_empty():
+			alerts.append({
+				"severity": Severity.WARNING,
+				"title": "%d Inactive Bus Stop%s" % [unpaired_stop_ids.size(), "s" if unpaired_stop_ids.size() > 1 else ""],
 				"body": "Bus Stops require a Bus Depot on the same road network to relieve traffic.",
 				"icon": "bus_depot",
 				"focus_pos": unpaired_stop_pt,
+				"target_kind": "service",
+				"target_ids": unpaired_stop_ids,
+				"target_key": "unpaired_stops",
 			})
 
 	# 4. Traffic Congestion Bottlenecks
 	if traffic_manager and road_network:
 		var thresh := economy_manager.get_congestion_threshold()
-		var worst_cong := 0.0
-		var worst_pt := Vector2.INF
-		var congested_count := 0
+		var congested_entries: Array[Dictionary] = []
 
 		for seg_id: int in road_network.segments.keys():
 			var cong := traffic_manager.get_segment_congestion(seg_id)
 			if cong > thresh:
-				congested_count += 1
-				if cong > worst_cong:
-					worst_cong = cong
-					var seg: RoadNetwork.RoadSegment = road_network.segments[seg_id]
-					var a: Vector2 = road_network.nodes[seg.node_a].pos
-					var b: Vector2 = road_network.nodes[seg.node_b].pos
-					worst_pt = (a + b) * 0.5
+				var seg: RoadNetwork.RoadSegment = road_network.segments[seg_id]
+				var a: Vector2 = road_network.nodes[seg.node_a].pos
+				var b_pt: Vector2 = road_network.nodes[seg.node_b].pos
+				congested_entries.append({
+					"id": seg_id,
+					"cong": cong,
+					"pos": (a + b_pt) * 0.5,
+				})
 
-		if congested_count > 0:
+		if not congested_entries.is_empty():
+			congested_entries.sort_custom(func(x: Dictionary, y: Dictionary) -> bool:
+				return float(x["cong"]) > float(y["cong"])
+			)
+			var congested_ids: Array[int] = []
+			for ce: Dictionary in congested_entries:
+				congested_ids.append(int(ce["id"]))
+			var worst_cong := float(congested_entries[0]["cong"])
+			var worst_pt: Vector2 = congested_entries[0]["pos"]
 			alerts.append({
 				"severity": Severity.WARNING,
 				"title": "Heavy Traffic on %d Segment%s (Peak %d%%)" % [
-					congested_count,
-					"s" if congested_count > 1 else "",
+					congested_ids.size(),
+					"s" if congested_ids.size() > 1 else "",
 					int(round(worst_cong * 100.0))
 				],
 				"body": "Upgrade bottlenecks to 4-Lane Avenues or add Bus Stops with a Depot.",
 				"icon": "avenue",
 				"focus_pos": worst_pt,
+				"target_kind": "road",
+				"target_ids": congested_ids,
+				"target_key": "congested_roads",
 			})
 
 	# 5. Civic Health & City Progression Diagnostics
@@ -562,18 +653,69 @@ func _make_alert_card(alert: Dictionary) -> Control:
 	text_col.add_child(body)
 
 	if alert.has("focus_pos"):
-		var target_2d: Vector2 = alert["focus_pos"]
+		var alert_copy: Dictionary = alert.duplicate(true)
 		var loc_btn := Button.new()
 		loc_btn.text = "Locate"
 		loc_btn.custom_minimum_size = Vector2(58, 30)
 		loc_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		UITheme.apply_primary_dark_button_style(loc_btn, 6)
 		loc_btn.pressed.connect(func() -> void:
-			_focus_camera_on(target_2d)
+			_on_locate_pressed(alert_copy)
 		)
 		hbox.add_child(loc_btn)
 
 	return card
+
+
+func _on_locate_pressed(alert: Dictionary) -> void:
+	var target_2d: Vector2 = alert.get("focus_pos", Vector2.ZERO)
+	var kind := String(alert.get("target_kind", ""))
+	var raw_ids: Array = alert.get("target_ids", [])
+	var ids: Array[int] = []
+	for item: Variant in raw_ids:
+		ids.append(int(item))
+
+	var primary_id := -1
+	if not ids.is_empty():
+		var t_key := String(alert.get("target_key", kind))
+		var idx := int(_locate_cycle_index.get(t_key, 0)) % ids.size()
+		primary_id = ids[idx]
+		_locate_cycle_index[t_key] = (idx + 1) % ids.size()
+		var resolved_pos := _resolve_target_pos(kind, primary_id)
+		if resolved_pos != Vector2.INF:
+			target_2d = resolved_pos
+
+	_focus_camera_on(target_2d)
+
+	if not kind.is_empty() and primary_id != -1:
+		locate_requested.emit({
+			"target_kind": kind,
+			"primary_id": primary_id,
+			"target_ids": ids,
+			"severity": int(alert.get("severity", Severity.WARNING)),
+			"focus_pos": target_2d,
+		})
+
+
+func _resolve_target_pos(kind: String, target_id: int) -> Vector2:
+	match kind:
+		"parcel":
+			if zone_manager != null and zone_manager.parcels.has(target_id):
+				return (zone_manager.parcels[target_id] as ZoneManager.Parcel).center
+		"building":
+			if building_manager != null and building_manager.buildings.has(target_id):
+				return (building_manager.buildings[target_id] as BuildingManager.BuildingInstance).center
+		"service":
+			if service_manager != null and service_manager.services.has(target_id):
+				return (service_manager.services[target_id] as ServiceBuildingManager.ServiceInstance).center
+		"road":
+			if road_network != null and road_network.segments.has(target_id):
+				var seg: RoadNetwork.RoadSegment = road_network.segments[target_id]
+				if road_network.nodes.has(seg.node_a) and road_network.nodes.has(seg.node_b):
+					var a: Vector2 = road_network.nodes[seg.node_a].pos
+					var b_pt: Vector2 = road_network.nodes[seg.node_b].pos
+					return (a + b_pt) * 0.5
+	return Vector2.INF
 
 
 func _focus_camera_on(world_xz: Vector2) -> void:
